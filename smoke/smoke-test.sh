@@ -3,12 +3,12 @@
 # palaia's add-on supervisor applies. Needs only docker; the MCP client runs
 # with the image's own node in a second container on the same network.
 #
-#   v3/addons/browser/smoke/smoke-test.sh <image>
+#   smoke/smoke-test.sh <image>
 #
 # Checks, in order: healthy with a brand-new volume; MCP initialize, tools/list
 # and browser_navigate to https://example.com ("Example Domain"); Chromium runs
 # before any tool call and is still running after the MCP session ends (the
-# owner's screen always shows a browser, issue #493); noVNC page on :6080
+# owner's screen always shows a browser, byte5ai/palaia#493); noVNC page on :6080
 # answers 200; neither the VNC port 5900 nor Chromium's DevTools port 9222 is
 # reachable from outside; a cookie and localStorage survive `docker restart`
 # while the browser is open; `docker stop` takes under 10 s and exits 0;

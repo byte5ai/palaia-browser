@@ -1,10 +1,11 @@
 # palaia add-on: managed browser
 
-The container image for palaia's first official add-on (issue #493). It
+The container image for [palaia](https://github.com/byte5ai/palaia)'s first official add-on
+([byte5ai/palaia#493](https://github.com/byte5ai/palaia/issues/493)). It
 gives agents a real, logged-in browser through MCP, and gives the owner a
 live view of that browser's screen in the dashboard. palaia's add-on
 supervisor starts it; the design is in
-[ADR-008](../../decisions/008-addon-container-runtime.md).
+[ADR-008](https://github.com/byte5ai/palaia/blob/main/v3/decisions/008-addon-container-runtime.md).
 
 One container runs:
 
@@ -25,7 +26,7 @@ One container runs:
 - **tini**, which reaps zombie processes and forwards signals to the
   entrypoint script.
 
-Image: `ghcr.io/byte5ai/palaia-addon-browser:<version>`, for `linux/amd64`
+Image: `ghcr.io/byte5ai/palaia-browser:<version>`, for `linux/amd64`
 and `linux/arm64` (Raspberry Pi). Base: `node:22-trixie-slim` (Debian 13),
 pinned by digest in the `Dockerfile`.
 
@@ -52,7 +53,7 @@ arrive as environment variables (the field names, upper-cased):
 | `site_access` | `SITE_ACCESS` | `all` (the default): every website. `listed`: only the websites in `allowed_sites` |
 | `allowed_sites` | `ALLOWED_SITES` | Domain names such as `example.com, mail.example.org`, separated by commas, spaces or new lines. Each one includes all its subdomains (`example.com` covers `www.example.com`); a leading `*.` is accepted and means the same |
 
-palaia's bundled add-on index (`server/src/palaia_hub/market/data/starter-index.json`) declares them as follows. The dashboard's install form shows each field's `title` with its `description` under it and starts with the `default`; leaving `site_access` unset means `all`:
+palaia's bundled add-on index ([`v3/server/src/palaia_hub/market/data/starter-index.json`](https://github.com/byte5ai/palaia/blob/main/v3/server/src/palaia_hub/market/data/starter-index.json)) declares them as follows. The dashboard's install form shows each field's `title` with its `description` under it and starts with the `default`; leaving `site_access` unset means `all`:
 
 ```json
 {
@@ -200,11 +201,11 @@ session again. It is healthy only when the MCP server answers.
 ## Build
 
 ```bash
-docker build -t palaia-addon-browser:dev v3/addons/browser
+docker build -t palaia-browser:dev .
 ```
 
 For the other architecture, with buildx:
-`docker buildx build --platform linux/arm64 -t palaia-addon-browser:dev-arm64 --load v3/addons/browser`.
+`docker buildx build --platform linux/arm64 -t palaia-browser:dev-arm64 --load .`.
 The Dockerfile has nothing architecture-specific; Playwright downloads the
 matching Chromium build.
 
@@ -217,7 +218,7 @@ tool comes back.
 ## Smoke test
 
 ```bash
-v3/addons/browser/smoke/smoke-test.sh palaia-addon-browser:dev
+smoke/smoke-test.sh palaia-browser:dev
 ```
 
 It needs only Docker. It starts the image under the posture above with a
@@ -245,8 +246,8 @@ the same network (using the image's own node as the client):
 Step 2 also checks that `browser_run_code_unsafe` is not offered.
 
 It removes its container, volume and network at the end. CI
-(`.github/workflows/v3-addon-browser.yml`) runs it on amd64 and arm64 for
-every pull request that touches this directory.
+(`.github/workflows/ci.yml`) runs it on amd64 and arm64 for every pull
+request.
 
 To look at the screen by hand on a development machine, publish the noVNC
 port to loopback only, e.g. add `-p 127.0.0.1:6080:6080` to the `docker run`
@@ -254,7 +255,10 @@ and open `http://127.0.0.1:6080/`.
 
 ## Release
 
-A tag `addon-browser-v<version>` (an owner action) makes CI build both
+A tag `v<version>` on `main` (an owner action) makes CI build both
 architectures, run the smoke test, and push
-`ghcr.io/byte5ai/palaia-addon-browser:<version>`. The run summary shows the
+`ghcr.io/byte5ai/palaia-browser:<version>`. `VERSION` and `CHANGELOG.md`
+are bumped together in the PR before the tag (SemVer: fix = patch, feature =
+minor). Images up to 0.1.0 were built from `v3/addons/browser` in palaia and
+published as `ghcr.io/byte5ai/palaia-addon-browser`. The run summary shows the
 multi-arch digest; palaia's add-on index pins that digest, never the tag.

@@ -4,7 +4,7 @@
 #   2. x11vnc on that display, 127.0.0.1:5900 only
 #   3. websockify on :6080 (VNC over a WebSocket), bridged to that local VNC
 #   4. Chromium, headed, on the persistent profile, always open: the owner
-#      signs in through it on the dashboard's screen (issue #493), whether an
+#      signs in through it on the dashboard's screen (byte5ai/palaia#493), whether an
 #      AI app is connected or not. Its DevTools port listens on 127.0.0.1 only.
 #   5. Playwright MCP (streamable HTTP on :8931/mcp), attached to that
 #      Chromium over CDP, so the AI apps use the same pages and sign-ins.

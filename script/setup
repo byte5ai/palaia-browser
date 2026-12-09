@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+echo "Installing dependencies..."
+# The image installs them itself (npm ci in the Dockerfile); locally they are
+# only needed to update package-lock.json.
+npm ci --no-audit --no-fund
+
+echo "Configuring git hooks..."
+git config core.hooksPath .hooks
+
+echo "Done."
