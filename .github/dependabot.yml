@@ -1,0 +1,38 @@
+# Keeps the pins current: the actions (by commit SHA), the base image (by
+# digest) and the npm packages (by lockfile). Playwright decides the Chromium
+# the image ships, so an npm bump also updates the browser; ci.yml builds
+# both architectures and runs the smoke test on every such PR. A merged bump
+# ships with the next release tag.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "chore"
+    # A Node major is a deliberate move to the next LTS line, not something
+    # to take as it comes.
+    ignore:
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "chore"
+    groups:
+      npm:
+        patterns: ["*"]

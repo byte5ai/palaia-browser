@@ -1,0 +1,4 @@
+node_modules/
+# Agent instructions stay local (rules go to CONTRIBUTING.md).
+AGENTS.md
+CLAUDE.md

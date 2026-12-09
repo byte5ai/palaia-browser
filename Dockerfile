@@ -1,4 +1,4 @@
-# palaia add-on: managed browser (issue #493, ADR-008).
+# palaia add-on: managed browser (byte5ai/palaia#493, palaia ADR-008).
 #
 # One container with a virtual display, a headed Chromium driven by
 # Playwright MCP (streamable HTTP on :8931/mcp), and a noVNC view of that
@@ -6,9 +6,9 @@
 # See README.md next to this file for the ports, the volume and the runtime
 # posture the add-on supervisor applies.
 #
-# Build context: this directory (v3/addons/browser).
+# Build context: the repository root.
 #
-# The base image is pinned by tag and digest, like v3/deploy/Dockerfile. To
+# The base image is pinned by tag and digest, like palaia's own v3/deploy/Dockerfile. To
 # refresh it, resolve the digest again, e.g.
 # `docker buildx imagetools inspect node:22-trixie-slim`, and update tag and
 # digest together. The digest is the multi-arch index, so the same line

@@ -1,0 +1,87 @@
+name: ci
+
+# Builds the add-on image for linux/amd64 and linux/arm64, each on a native
+# runner (no QEMU), loads it and runs smoke/smoke-test.sh under the add-on
+# supervisor's runtime posture. Nothing is pushed here; release.yml calls
+# this workflow before it publishes.
+#
+# Required check for the branch protection: "ci-required".
+#
+# Actions are pinned by commit SHA; Dependabot keeps the pins current.
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+# PR runs: a new push cancels the old run. Manual and release runs are never
+# cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-and-smoke:
+    name: build and smoke test (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    # Public repo: GitHub-hosted runners are free; arm64 runs natively.
+    runs-on: ${{ matrix.runner }}
+    # Hang protection; a run takes about 5 minutes.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build (${{ matrix.platform }}, not pushed)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          load: true
+          push: false
+          tags: palaia-browser:ci
+          cache-from: type=gha,scope=browser-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=browser-${{ matrix.arch }}
+
+      - name: Smoke test under the supervisor's posture
+        run: smoke/smoke-test.sh palaia-browser:ci
+
+      - name: Summary
+        if: always()
+        run: |
+          size=$(docker image inspect palaia-browser:ci --format '{{.Size}}' 2>/dev/null || echo 0)
+          echo "### palaia-browser image (${{ matrix.arch }}): $(( size / 1024 / 1024 )) MiB" >> "$GITHUB_STEP_SUMMARY"
+
+  # One stable name for the branch protection, whatever the matrix holds.
+  ci-required:
+    name: ci-required
+    if: always()
+    needs: build-and-smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: All builds and smoke tests passed
+        env:
+          RESULT: ${{ needs.build-and-smoke.result }}
+        run: |
+          echo "build-and-smoke: $RESULT"
+          [ "$RESULT" = "success" ]
