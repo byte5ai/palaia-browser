@@ -71,17 +71,31 @@ jobs:
           size=$(docker image inspect palaia-browser:ci --format '{{.Size}}' 2>/dev/null || echo 0)
           echo "### palaia-browser image (${{ matrix.arch }}): $(( size / 1024 / 1024 )) MiB" >> "$GITHUB_STEP_SUMMARY"
 
-  # One stable name for the branch protection, whatever the matrix holds.
-  ci-required:
-    name: ci-required
-    if: always()
-    needs: build-and-smoke
+  # palaia's catalog entry for this add-on (byte5ai/palaia, main) must name
+  # this image and the ports and settings entrypoint.sh uses.
+  catalog-entry:
+    name: palaia catalog entry
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: All builds and smoke tests passed
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare with palaia's starter index on main
+        run: script/check-catalog-entry
+
+  # One stable name for the branch protection, whatever the jobs above hold.
+  ci-required:
+    name: ci-required
+    if: always()
+    needs: [build-and-smoke, catalog-entry]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: All builds, smoke tests and the catalog check passed
         env:
-          RESULT: ${{ needs.build-and-smoke.result }}
+          BUILD: ${{ needs.build-and-smoke.result }}
+          CATALOG: ${{ needs.catalog-entry.result }}
         run: |
-          echo "build-and-smoke: $RESULT"
-          [ "$RESULT" = "success" ]
+          echo "build-and-smoke: $BUILD, catalog-entry: $CATALOG"
+          [ "$BUILD" = "success" ] && [ "$CATALOG" = "success" ]

@@ -249,6 +249,11 @@ It removes its container, volume and network at the end. CI
 (`.github/workflows/ci.yml`) runs it on amd64 and arm64 for every pull
 request.
 
+CI also runs `script/check-catalog-entry`: palaia's catalog entry for this
+add-on (its starter index on palaia's `main`) must name this image and the
+ports and settings `entrypoint.sh` uses. A change to either side that breaks
+that shows up here.
+
 To look at the screen by hand on a development machine, publish the noVNC
 port to loopback only, e.g. add `-p 127.0.0.1:6080:6080` to the `docker run`
 and open `http://127.0.0.1:6080/`.
