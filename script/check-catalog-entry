@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Check palaia's catalog entry for this add-on against the add-on itself.
+
+palaia's bundled add-on index (v3/server/src/palaia_hub/market/data/
+starter-index.json in byte5ai/palaia) says which image to install, on which
+ports palaia reaches it, and which settings the install form offers. If any
+of that disagrees with entrypoint.sh, an install starts a browser palaia
+cannot reach, or offers settings the add-on never reads.
+
+Usage: script/check-catalog-entry [<path or https URL of starter-index.json>]
+Without an argument it reads the file on palaia's main branch.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import urllib.request
+from pathlib import Path
+
+DEFAULT = (
+    "https://raw.githubusercontent.com/byte5ai/palaia/main/"
+    "v3/server/src/palaia_hub/market/data/starter-index.json"
+)
+ENTRY_ID = "palaia.browser"
+IMAGE = "ghcr.io/byte5ai/palaia-browser:"
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load(source: str) -> dict:
+    if source.startswith("https://"):
+        with urllib.request.urlopen(source, timeout=30) as response:  # noqa: S310 - fixed https URL
+            return json.load(response)
+    return json.loads(Path(source).read_text(encoding="utf-8"))
+
+
+def main() -> int:
+    source = sys.argv[1] if len(sys.argv) > 1 else DEFAULT
+    entries = [e for e in load(source)["entries"] if e.get("id") == ENTRY_ID]
+    if len(entries) != 1:
+        print(f"FAIL: {source} has {len(entries)} entries with id {ENTRY_ID}")
+        return 1
+    entry = entries[0]
+    entrypoint = (ROOT / "entrypoint.sh").read_text(encoding="utf-8")
+    ports = dict(re.findall(r"^readonly (MCP_PORT|NOVNC_PORT)=(\d+)$", entrypoint, re.M))
+
+    problems = []
+    if not str(entry.get("source", {}).get("value", "")).startswith(IMAGE):
+        problems.append(f"the image is {entry['source'].get('value')!r}, not {IMAGE}<version>")
+    expected = {"port": int(ports["MCP_PORT"]), "path": "/mcp", "web_port": int(ports["NOVNC_PORT"])}
+    if entry.get("container") != expected:
+        problems.append(f"container is {entry.get('container')}, the add-on serves {expected}")
+    if entry.get("permissions") != ["network"]:
+        problems.append(f"permissions are {entry.get('permissions')}, the add-on needs ['network']")
+    properties = (entry.get("config_schema") or {}).get("properties") or {}
+    for name in properties:
+        if f"${{{name.upper()}" not in entrypoint:
+            problems.append(f"the setting {name} is offered, but entrypoint.sh never reads {name.upper()}")
+    if (properties.get("site_access") or {}).get("enum") != ["all", "listed"]:
+        problems.append("site_access must offer exactly 'all' and 'listed'")
+
+    for problem in problems:
+        print(f"FAIL: {problem}")
+    if problems:
+        print(f"(checked {source})")
+        return 1
+    print(f"OK: {ENTRY_ID} in {source} matches this add-on")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
