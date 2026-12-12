@@ -29,6 +29,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
+      published: ${{ steps.published.outputs.published }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,8 +54,36 @@ jobs:
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
+      # A published version is never pushed again: palaia pins its digest,
+      # and a rerun of this workflow must not replace it with a new build.
+      # The registry answers 200 for an existing tag and 404 for a new one;
+      # anything else stops the release instead of guessing.
+      - name: Already published?
+        id: published
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          repo="${IMAGE#ghcr.io/}"
+          token=$(curl -fsS "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -r .token)
+          status=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${token}" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+            "https://ghcr.io/v2/${repo}/manifests/${VERSION}")
+          case "$status" in
+            200)
+              echo "published=true" >> "$GITHUB_OUTPUT"
+              echo "### ${IMAGE}:${VERSION} is already published; nothing to do" >> "$GITHUB_STEP_SUMMARY" ;;
+            404)
+              echo "published=false" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "::error::registry answered HTTP ${status} for ${IMAGE}:${VERSION}"
+              exit 1 ;;
+          esac
+
+  # Skipped for a published version; publish and manifest are skipped with it.
   build-and-smoke:
     needs: validate
+    if: needs.validate.outputs.published == 'false'
     uses: ./.github/workflows/ci.yml
 
   publish:

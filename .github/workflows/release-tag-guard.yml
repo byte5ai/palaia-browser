@@ -33,7 +33,12 @@ permissions:
 jobs:
   validate:
     name: validate-tag-on-main
-    runs-on: ubuntu-latest
+    # Pinned image and hang protection as in the solo template
+    # (release-tag-guard-solo.yml); the team template fails ci-lint --strict
+    # (byte5ai/engineering-standards#67).
+    runs-on: ubuntu-24.04
+    # Hang protection only: the validation finishes in seconds.
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:

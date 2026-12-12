@@ -267,3 +267,5 @@ are bumped together in the PR before the tag (SemVer: fix = patch, feature =
 minor). Images up to 0.1.0 were built from `v3/addons/browser` in palaia and
 published as `ghcr.io/byte5ai/palaia-addon-browser`. The run summary shows the
 multi-arch digest; palaia's add-on index pins that digest, never the tag.
+A version that is already in the registry is never pushed again: a rerun of
+the release for it stops after the tag check.
