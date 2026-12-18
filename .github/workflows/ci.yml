@@ -1,9 +1,9 @@
 name: ci
 
 # Builds the add-on image for linux/amd64 and linux/arm64, each on a native
-# runner (no QEMU), loads it and runs smoke/smoke-test.sh under the add-on
-# supervisor's runtime posture. Nothing is pushed here; release.yml calls
-# this workflow before it publishes.
+# runner (no QEMU), loads it and runs smoke/smoke-test.sh, route-test.sh and
+# tailscale-test.sh under the add-on supervisor's runtime posture. Nothing is
+# pushed here; release.yml calls this workflow before it publishes.
 #
 # Required check for the branch protection: "ci-required".
 #
@@ -41,7 +41,7 @@ jobs:
             runner: ubuntu-24.04-arm
     # Public repo: GitHub-hosted runners are free; arm64 runs natively.
     runs-on: ${{ matrix.runner }}
-    # Hang protection; a run takes about 5 minutes.
+    # Hang protection; a run takes about 8 minutes.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,6 +64,15 @@ jobs:
 
       - name: Smoke test under the supervisor's posture
         run: smoke/smoke-test.sh palaia-browser:ci
+
+      # The owner-chosen route (byte5ai/palaia-browser#9): Squid and a SOCKS5
+      # proxy, then a throwaway tailnet (Headscale and an exit node, using
+      # Tailscale's public relay servers).
+      - name: Route through a proxy
+        run: smoke/route-test.sh palaia-browser:ci
+
+      - name: Route through a Tailscale exit node
+        run: smoke/tailscale-test.sh palaia-browser:ci
 
       - name: Summary
         if: always()
