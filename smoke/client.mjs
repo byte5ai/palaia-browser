@@ -87,10 +87,12 @@ async function main() {
         return 'other=' + await probe('https://example.org/') + ' same=' + await probe('https://example.com/');
       }`,
     });
-    const line = out.split('\n').find((l) => l.includes('other=')) || out;
-    console.log(`requests from the page: ${line.trim()}`);
-    expect(out.includes('other=blocked'), 'a request to example.org refused');
-    expect(out.includes('same=ok'), 'a request to example.com allowed');
+    // Playwright MCP echoes the code (single quotes); the result is a JSON
+    // string (double quotes).
+    const result = /"(other=\w+ same=\w+)"/.exec(out)?.[1] || '';
+    console.log(`requests from the page: ${result || out.slice(0, 200)}`);
+    expect(result.includes('other=blocked'), 'a request to example.org refused');
+    expect(result.includes('same=ok'), 'a request to example.com allowed');
     // Last: the refused page leaves Chromium on its error page.
     const refused = await tool('browser_navigate', { url: 'https://example.org' }).then(
       (text) => `loaded: ${text.slice(0, 200)}`,

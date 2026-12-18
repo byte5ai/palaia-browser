@@ -6,8 +6,21 @@
 // Chromium itself is started by the entrypoint and watched there: if it
 // exits, the add-on stops and Docker restarts it. Uses Node's built-in
 // fetch, no extra packages.
+//
+// On success it prints one JSON line, which Docker keeps in the container's
+// health log (`docker inspect`, State.Health.Log[].Output):
+//   {"mcp":"ok","route":{"route":"direct"}}
+//   {"mcp":"ok","route":{"route":"proxy","target":"proxy socks5://…:1080",
+//    "state":"reachable"|"unreachable"|"starting","detail":"…","checked_at":…,
+//    "last_ok_at":…,"last_error_at":…}}
+// The route's state comes from route-proxy.cjs and never holds credentials. A
+// route that is down does not make the add-on unhealthy: the browser and its
+// screen keep working, and pages say the route is unreachable.
+
+import { readFileSync } from 'node:fs';
 
 const URL_MCP = 'http://127.0.0.1:8931/mcp';
+const ROUTE_STATUS_FILE = '/tmp/runtime/route-status.json';
 const TIMEOUT_MS = 4000;
 
 async function main() {
@@ -43,8 +56,20 @@ async function main() {
   if (!body.includes('"serverInfo"')) throw new Error('no initialize result in response');
 }
 
+function routeStatus() {
+  if ((process.env.ROUTE || 'direct') === 'direct') return { route: 'direct' };
+  try {
+    return JSON.parse(readFileSync(ROUTE_STATUS_FILE, 'utf8'));
+  } catch {
+    return { route: process.env.ROUTE, state: 'starting', detail: 'no state reported yet' };
+  }
+}
+
 main().then(
-  () => process.exit(0),
+  () => {
+    console.log(JSON.stringify({ mcp: 'ok', route: routeStatus() }));
+    process.exit(0);
+  },
   (err) => {
     console.error(`unhealthy: ${err.message}`);
     process.exit(1);

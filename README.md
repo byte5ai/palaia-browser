@@ -25,6 +25,11 @@ One container runs:
   VNC.
 - **tini**, which reaps zombie processes and forwards signals to the
   entrypoint script.
+- Only with a route other than `direct` (see "Settings: how the browser
+  reaches websites"): **route-proxy.cjs**, the browser's only way out, on
+  `127.0.0.1:3128`, and for a Tailscale exit node **tailscaled** in
+  userspace networking mode, with its SOCKS5 server on `127.0.0.1:1055`.
+  Tailscale `1.106.6` is pinned by version and SHA-256 in the `Dockerfile`.
 
 Image: `ghcr.io/byte5ai/palaia-browser:<version>`, for `linux/amd64`
 and `linux/arm64` (Raspberry Pi). Base: `node:22-trixie-slim` (Debian 13),
@@ -108,6 +113,133 @@ Consequences the owner should know:
   value of `site_access` other than `all` or `listed`, or an entry that is
   not a domain name.
 
+## Settings: how the browser reaches websites
+
+By default the browser leaves through the palaia server's own internet
+connection. On a rented server every website then sees a data-centre
+address, and sites with a sign-in often treat that as suspicious. The route
+settings send all of the browser's traffic another way instead:
+
+| Field | Variable | Values |
+|-------|----------|--------|
+| `route` | `ROUTE` | `direct` (the default): the server's own connection. `proxy`: through `proxy_url`. `tailscale`: through an exit node of the owner's tailnet |
+| `proxy_url` | `PROXY_URL` | `socks5://host:port` or `http://host:port`. Only scheme, host and port: an address with a user name or password in it is refused |
+| `proxy_username` | `PROXY_USERNAME` | The proxy's user name, if it wants one |
+| `proxy_password` | `PROXY_PASSWORD` | The proxy's password. A secret setting |
+| `tailscale_auth_key` | `TAILSCALE_AUTH_KEY` | An auth key from the Tailscale admin console. A secret setting. Needed for the first sign-in only |
+| `tailscale_exit_node` | `TAILSCALE_EXIT_NODE` | The exit node's name or Tailscale IP address, such as `home-router` or `100.101.102.103` |
+
+palaia's add-on index declares them like this, after the two site-access
+fields (`"type": "secret"` makes palaia keep the value in its secret store,
+show only that it is set, and never hand it to a model):
+
+```json
+"route": {
+  "type": "string",
+  "enum": ["direct", "proxy", "tailscale"],
+  "default": "direct",
+  "title": "How the browser reaches websites",
+  "description": "Through this server's own connection, through a proxy, or through an exit node of your tailnet (for example a computer at home)."
+},
+"proxy_url": {
+  "type": "string",
+  "title": "Proxy",
+  "description": "Only used with the proxy route. socks5://host:port or http://host:port, without user name or password."
+},
+"proxy_username": {
+  "type": "string",
+  "title": "Proxy user name",
+  "description": "Only used with the proxy route, if the proxy wants a sign-in."
+},
+"proxy_password": {
+  "type": "secret",
+  "title": "Proxy password",
+  "description": "Only used with the proxy route, if the proxy wants a sign-in."
+},
+"tailscale_auth_key": {
+  "type": "secret",
+  "title": "Tailscale auth key",
+  "description": "Only used with the Tailscale route. Create one in the Tailscale admin console (Settings, Keys). Needed for the first sign-in; the add-on keeps its sign-in afterwards."
+},
+"tailscale_exit_node": {
+  "type": "string",
+  "title": "Tailscale exit node",
+  "description": "Only used with the Tailscale route. The exit node's name or Tailscale IP address."
+}
+```
+
+With a route, the browser can reach nothing except through it:
+
+- Chromium sends every request to `route-proxy.cjs` on `127.0.0.1:3128`
+  (managed policy `ProxySettings`, loopback included, so a page cannot
+  reach the container's own ports either), WebRTC may not send UDP around
+  it (`WebRtcIPHandling`), and Chromium looks up no name itself
+  (`--host-resolver-rules`). Every name goes to the route as a name and is
+  resolved there: by the proxy, or through the exit node.
+- `route-proxy.cjs` hands each request to the route and nowhere else.
+  `https` and WebSockets go through a tunnel (SOCKS5, or `CONNECT` on an
+  HTTP proxy), plain `http` to an HTTP proxy in absolute form. The proxy's
+  user name and password are used only towards the proxy; Chromium never
+  sees them, so no sign-in dialog ever appears on the screen.
+- If the route is down, nothing falls back to direct. A plain `http` page
+  shows "Route unreachable" with the reason; Chromium shows its own error
+  page for `https` (`ERR_TUNNEL_CONNECTION_FAILED`). A wrong password says
+  so on the page and in the status.
+- With `site_access` `listed`, Chromium's own policy still refuses
+  unlisted pages, and `route-proxy.cjs` refuses requests to unlisted sites
+  (and to bare IP addresses) before they reach the route. Listed sites go
+  through the route.
+- The secrets are taken out of the environment before anything else starts;
+  only `route-proxy.cjs` gets the proxy password, and tailscale reads the
+  auth key from a file in the private runtime directory, deleted after the
+  sign-in. `file://` stays closed in the browser, because the container's
+  initial environment (under `/proc`) still holds them. Neither appears in
+  the log, in the status or in a tool result.
+
+Through Tailscale:
+
+- tailscaled runs in userspace networking mode: no TUN device, no
+  capabilities. The browser's device in the tailnet is named
+  `palaia-browser`. Its sign-in is kept on the volume (`/data/tailscale`),
+  so a restart or an update signs in again on its own; the auth key is used
+  for the first sign-in, after it was replaced (the device signs in again
+  with the new key), or when the sign-in was lost.
+- The exit node must be approved as one in the admin console, and the
+  tailnet's access rules must let `palaia-browser` use it. An exit node
+  gives access to the internet, not to its own local network.
+- Names are resolved through the exit node. Until tailscaled reports the
+  exit node online and it answers a ping through the tailnet,
+  `route-proxy.cjs` passes nothing on, because tailscaled would otherwise
+  connect directly.
+- `TAILSCALE_LOGIN_SERVER` (not offered in the install form) points the
+  add-on at another control server, such as Headscale; the Tailscale smoke
+  test uses it.
+
+### Route status
+
+The image's health check prints one JSON line, which Docker keeps in the
+container's health log (`docker inspect`, `State.Health.Log[].Output`):
+
+```json
+{"mcp":"ok","route":{"route":"proxy","target":"proxy socks5://proxy.example.net:1080",
+ "state":"reachable","detail":"proxy answers","checked_at":"…","last_ok_at":"…","last_error_at":null}}
+```
+
+`state` is `starting`, `reachable` or `unreachable`; `detail` says why
+(for example "the exit node home-router is offline" or "proxy … refused
+the user name or password"). With the direct route it is
+`{"mcp":"ok","route":{"route":"direct"}}`. The route is checked every 30
+seconds (every 5 while it is down) and after every request that fails on
+it. A route that is down does not make the add-on unhealthy: the screen
+keeps working and pages say what is wrong. `route-proxy.cjs` also logs every
+change of the state.
+
+A misconfiguration stops the add-on with a message in its log: a route
+other than `direct`, `proxy` or `tailscale`; a proxy address that is not
+`socks5://` or `http://`, has no port or contains credentials; a password
+without a user name; the Tailscale route without an exit node, or without
+an auth key before the first sign-in.
+
 ## Tools
 
 The add-on offers Playwright MCP's core tools; the optional `vision`, `pdf`
@@ -160,7 +292,7 @@ The image is built for exactly what the supervisor always applies:
 Chromium is started by the entrypoint with `--user-data-dir /data/profile
 --no-sandbox --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222`,
 maximized to the display, and with `--host-resolver-rules` when site access
-is `listed` (see "Settings"). Playwright MCP is started through
+is `listed` or a route is set (see the two "Settings" sections). Playwright MCP is started through
 `mcp-server.cjs` with:
 
 ```
@@ -178,8 +310,9 @@ always open, and every MCP session shares its pages
 
 ## Lifecycle
 
-The entrypoint starts Xvfb, x11vnc, websockify, Chromium and Playwright MCP
-in that order and waits for each to be ready.
+The entrypoint starts the route (tailscaled and `route-proxy.cjs`, only
+with a route other than `direct`), Xvfb, x11vnc, websockify, Chromium and
+Playwright MCP in that order and waits for each to be ready.
 
 - If any of them exits, it stops the others and exits with status 1, so
   Docker's restart policy restarts the add-on as a whole.
@@ -245,14 +378,44 @@ the same network (using the image's own node as the client):
 
 Step 2 also checks that `browser_run_code_unsafe` is not offered.
 
-It removes its container, volume and network at the end. CI
-(`.github/workflows/ci.yml`) runs it on amd64 and arm64 for every pull
-request.
+```bash
+smoke/route-test.sh palaia-browser:dev
+smoke/tailscale-test.sh palaia-browser:dev
+```
+
+These check the route. Both put the test website on a network only the
+route reaches, give the browser a DNS server that logs every query, and
+point every name it answers at a decoy that logs every connection, so a
+lookup or a request that bypasses the route shows up.
+
+- `route-test.sh` runs against Squid (HTTP proxy) and go-socks5-proxy
+  (SOCKS5), both with a password: the website sees the proxy's address for
+  a page and a WebSocket opened through MCP and for the page opened on the
+  owner's screen (through Chromium's DevTools, not MCP); with `listed`, an
+  unlisted site is refused as a page, a request and a WebSocket; a stopped
+  proxy and a wrong password give a plain message and the status
+  `unreachable`; nothing was looked up or sent directly (and, as a control,
+  the same page without a route is caught by both); the password is in no
+  log, health check output or tool result; `file:///proc/1/environ` does
+  not open; misconfigurations stop the add-on with a message.
+- `tailscale-test.sh` builds a throwaway tailnet (Headscale and the official
+  `tailscale/tailscale` image as exit node; it needs internet access for
+  Tailscale's public relay servers): the website sees the exit node's
+  address; a new container on the same volume signs in again without the
+  auth key; a stopped exit node gives "Route unreachable" and the status
+  `unreachable`; no name under the test domain was looked up by the
+  browser, nothing was sent directly, the auth key is in no log, and
+  `docker stop` stays under 10 seconds.
+
+Each test removes its containers, volumes and networks at the end. CI
+(`.github/workflows/ci.yml`) runs all three on amd64 and arm64 for every
+pull request.
 
 CI also runs `script/check-catalog-entry`: palaia's catalog entry for this
 add-on (its starter index on palaia's `main`) must name this image and the
-ports and settings `entrypoint.sh` uses. A change to either side that breaks
-that shows up here.
+ports and settings `entrypoint.sh` uses, offer exactly the routes it knows,
+and declare `proxy_password` and `tailscale_auth_key` as secret settings. A
+change to either side that breaks that shows up here.
 
 To look at the screen by hand on a development machine, publish the noVNC
 port to loopback only, e.g. add `-p 127.0.0.1:6080:6080` to the `docker run`

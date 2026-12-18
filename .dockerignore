@@ -5,3 +5,4 @@
 !entrypoint.sh
 !healthcheck.mjs
 !mcp-server.cjs
+!route-proxy.cjs

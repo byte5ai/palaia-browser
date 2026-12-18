@@ -13,6 +13,27 @@
 # `docker buildx imagetools inspect node:22-trixie-slim`, and update tag and
 # digest together. The digest is the multi-arch index, so the same line
 # builds for linux/amd64 and linux/arm64.
+# Tailscale, for the optional route through an exit node of the owner's
+# tailnet (byte5ai/palaia-browser#9). Only the two static binaries reach the
+# image. Pinned by version and by the SHA-256 Tailscale publishes next to each
+# tarball (https://pkgs.tailscale.com/stable/<file>.sha256). To move to a
+# newer release, change the version and both sums together.
+FROM node:22-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6 AS tailscale
+ARG TARGETARCH
+ARG TAILSCALE_VERSION=1.106.6
+RUN set -eu; \
+    case "${TARGETARCH:-}" in \
+      amd64) sum=c5913f5e0ffe507759df6bdc318c6668b808dd798dd48ccdb085403c3b702eb7 ;; \
+      arm64) sum=76acc25127c51ea02241030e996e986144d8b9e1097140bba84bd37853ed0c28 ;; \
+      *) echo "no Tailscale build pinned for architecture '${TARGETARCH:-}' (build with BuildKit)" >&2; exit 1 ;; \
+    esac; \
+    name="tailscale_${TAILSCALE_VERSION}_${TARGETARCH}"; \
+    node -e 'fetch(process.argv[1]).then(async (r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); require("node:fs").writeFileSync(process.argv[2], Buffer.from(await r.arrayBuffer())); })' \
+      "https://pkgs.tailscale.com/stable/${name}.tgz" /tmp/tailscale.tgz; \
+    echo "${sum}  /tmp/tailscale.tgz" | sha256sum -c -; \
+    mkdir /out; \
+    tar -xzf /tmp/tailscale.tgz -C /out --strip-components=1 "${name}/tailscale" "${name}/tailscaled"
+
 FROM node:22-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6
 
 ARG DEBIAN_FRONTEND=noninteractive
@@ -59,6 +80,8 @@ RUN printf '%s\n' \
 COPY entrypoint.sh /usr/local/bin/palaia-browser-entrypoint
 COPY healthcheck.mjs /opt/palaia-browser/healthcheck.mjs
 COPY mcp-server.cjs /opt/palaia-browser/mcp-server.cjs
+COPY route-proxy.cjs /opt/palaia-browser/route-proxy.cjs
+COPY --from=tailscale /out/tailscale /out/tailscaled /usr/local/bin/
 
 # Chromium (Chrome for Testing) reads managed policies from this directory.
 # The root filesystem is read-only, so it points into /tmp, where the

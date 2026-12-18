@@ -3,6 +3,18 @@
 All notable changes to the palaia browser add-on. Versions follow
 [SemVer](https://semver.org/); `VERSION` holds the current one.
 
+## 0.2.0
+
+- The browser's traffic can take an owner-chosen route instead of the
+  server's own connection: an upstream proxy (SOCKS5 or HTTP, optionally
+  with user name and password) or an exit node of the owner's tailnet
+  ([#9](https://github.com/byte5ai/palaia-browser/issues/9)). New settings
+  `route`, `proxy_url`, `proxy_username`, `proxy_password`,
+  `tailscale_auth_key` and `tailscale_exit_node`. Names are resolved
+  through the route, nothing falls back to direct when it is down, and
+  `site_access` `listed` keeps working. The health check reports the
+  route's state. Tailscale 1.106.6 is part of the image.
+
 ## 0.1.0
 
 - First release: a headed Chromium driven by Playwright MCP, with a live
