@@ -18,7 +18,7 @@
 # image. Pinned by version and by the SHA-256 Tailscale publishes next to each
 # tarball (https://pkgs.tailscale.com/stable/<file>.sha256). To move to a
 # newer release, change the version and both sums together.
-FROM node:22-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6 AS tailscale
+FROM node:22-trixie-slim@sha256:8aab0e10f343ab58893adc2250a47ec2bd1d3bf0d255e2d971a3045abbaea4e1 AS tailscale
 ARG TARGETARCH
 ARG TAILSCALE_VERSION=1.106.6
 RUN set -eu; \
@@ -34,7 +34,7 @@ RUN set -eu; \
     mkdir /out; \
     tar -xzf /tmp/tailscale.tgz -C /out --strip-components=1 "${name}/tailscale" "${name}/tailscaled"
 
-FROM node:22-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6
+FROM node:22-trixie-slim@sha256:8aab0e10f343ab58893adc2250a47ec2bd1d3bf0d255e2d971a3045abbaea4e1
 
 ARG DEBIAN_FRONTEND=noninteractive
 
