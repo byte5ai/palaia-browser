@@ -1,0 +1,25 @@
+#!/bin/bash
+# Pushes an OCI archive to a registry as it is, attestations included, and
+# checks that the registry then holds exactly that digest.
+#
+#   script/push-image <archive.tar> <registry/name:tag> [skopeo copy option...]
+#
+# The release uses it for the archives the tests ran on; smoke/push-test.sh
+# runs it against a throwaway registry.
+set -euo pipefail
+
+archive="${1:?usage: push-image <archive.tar> <image:tag>}"
+target="${2:?usage: push-image <archive.tar> <image:tag>}"
+shift 2
+
+digest_file=$(mktemp)
+trap 'rm -f "$digest_file"' EXIT
+expected=$(tar -xOf "$archive" index.json | jq -er '.manifests | if length == 1 then .[0].digest else error("expected one image in the archive") end')
+skopeo copy --all --preserve-digests --digestfile "$digest_file" "$@" \
+  "oci-archive:$archive" "docker://$target"
+pushed=$(cat "$digest_file")
+if [[ "$pushed" != "$expected" ]]; then
+  echo "FAIL: pushed $pushed, but the archive holds $expected" >&2
+  exit 1
+fi
+echo "$target is $pushed"

@@ -90,6 +90,11 @@ wait_healthy() {
   fail "not healthy after 90 s (last status: $status)"
 }
 
+# logged <container> <text>: the container's log holds the text. Not as
+# `docker logs | grep -q`: grep stops reading at the first match, docker then
+# fails to write, and with pipefail a text that was found counts as missing.
+logged() { grep -qF -- "$2" <<<"$(docker logs "$1" 2>&1)"; }
+
 health() { docker exec "$NAME" node /opt/palaia-browser/healthcheck.mjs; }
 
 wait_route() {
@@ -159,7 +164,7 @@ SQUID_IP=$(ip_on "$RUN_ID-squid" "$FAR")
 SOCKS_IP=$(ip_on "$RUN_ID-socks" "$FAR")
 echo "Squid seen by the site as $SQUID_IP, SOCKS5 proxy as $SOCKS_IP"
 for _ in $(seq 1 30); do
-  docker logs "$RUN_ID-squid" 2>&1 | grep -q 'Accepting HTTP' && break
+  logged "$RUN_ID-squid" 'Accepting HTTP' && break
   sleep 1
 done
 
@@ -203,18 +208,18 @@ echo "site: never reached as other.palaia.test"
 direct=$(docker logs "$RUN_ID-decoy" 2>&1 | grep '^DIRECT' || true)
 [[ -z "$direct" ]] || fail "requests left the browser directly: $direct"
 echo "decoy: no direct connection"
-docker logs "$NAME" 2>&1 | grep -qF "$PASSWORD" && fail "the password is in the add-on's log"
-health | grep -qF "$PASSWORD" && fail "the password is in the health check output"
-docker inspect -f '{{range .State.Health.Log}}{{.Output}}{{end}}' "$NAME" | grep -qF "$PASSWORD" \
+logged "$NAME" "$PASSWORD" && fail "the password is in the add-on's log"
+grep -qF "$PASSWORD" <<<"$(health)" && fail "the password is in the health check output"
+grep -qF "$PASSWORD" <<<"$(docker inspect -f '{{range .State.Health.Log}}{{.Output}}{{end}}' "$NAME")" \
   && fail "the password is in Docker's health log"
 echo "password: not in the log, the health check or any tool result"
 
 echo "== control: without a route the same page leaks, and the observers see it"
 start_browser
 client down DIRECT >/dev/null 2>&1 || true
-docker logs "$RUN_ID-dns" 2>&1 | grep -q '^QUERY site.palaia.test ' \
+logged "$RUN_ID-dns" 'QUERY site.palaia.test ' \
   || fail "control: the DNS observer did not see the direct lookup"
-docker logs "$RUN_ID-decoy" 2>&1 | grep -q '^DIRECT' || fail "control: the decoy did not see the direct request"
+logged "$RUN_ID-decoy" 'DIRECT ' || fail "control: the decoy did not see the direct request"
 echo "control: the DNS observer and the decoy caught the direct route"
 docker rm -f "$NAME" >/dev/null
 

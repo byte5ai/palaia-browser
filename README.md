@@ -15,10 +15,12 @@ One container runs:
   owner signs in through it on the dashboard's screen whether an AI app is
   connected or not. Its DevTools port listens on `127.0.0.1:9222` only.
 - **Playwright MCP** [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp)
-  `0.0.86` (pinned in `package.json` and `package-lock.json`), attached to
+  `0.0.88` (pinned in `package.json` and `package-lock.json`), attached to
   that Chromium over CDP, so AI apps use the owner's tabs and sign-ins. It
   is started through `mcp-server.cjs`, which withholds the one tool that
-  runs arbitrary code (see "Tools" below).
+  runs arbitrary code, puts the page's content into the answers, and adds
+  the tools for files and the notes about sign-ins (see "Tools", "Files" and
+  "Sign-ins" below).
 - **x11vnc** on the display, listening on `127.0.0.1:5900` inside the
   container only.
 - **websockify** on port 6080 (VNC over a WebSocket), bridged to that local
@@ -117,56 +119,33 @@ Consequences the owner should know:
 
 By default the browser leaves through the palaia server's own internet
 connection. On a rented server every website then sees a data-centre
-address, and sites with a sign-in often treat that as suspicious. The route
-settings send all of the browser's traffic another way instead:
+address, and sites with a sign-in often treat that as suspicious. A route
+sends all of the browser's traffic another way instead.
 
-| Field | Variable | Values |
-|-------|----------|--------|
-| `route` | `ROUTE` | `direct` (the default): the server's own connection. `proxy`: through `proxy_url`. `tailscale`: through an exit node of the owner's tailnet |
-| `proxy_url` | `PROXY_URL` | `socks5://host:port` or `http://host:port`. Only scheme, host and port: an address with a user name or password in it is refused |
-| `proxy_username` | `PROXY_USERNAME` | The proxy's user name, if it wants one |
-| `proxy_password` | `PROXY_PASSWORD` | The proxy's password. A secret setting |
-| `tailscale_auth_key` | `TAILSCALE_AUTH_KEY` | An auth key from the Tailscale admin console. A secret setting. Needed for the first sign-in only |
-| `tailscale_exit_node` | `TAILSCALE_EXIT_NODE` | The exit node's name or Tailscale IP address, such as `home-router` or `100.101.102.103` |
+In palaia the owner chooses the route under **Settings › Network route**, for
+the whole server or for the browser alone
+([byte5ai/palaia#1242](https://github.com/byte5ai/palaia/issues/1242)), not in
+the add-on's own settings. palaia's catalog entry declares
+`"network_route": "settings"` and offers no route fields; palaia sets the
+variables itself:
 
-palaia's add-on index declares them like this, after the two site-access
-fields (`"type": "secret"` makes palaia keep the value in its secret store,
-show only that it is set, and never hand it to a model):
+- Own connection (`direct`): palaia sets none of them.
+- A proxy or an exit node: `ROUTE=proxy`,
+  `PROXY_URL=http://palaia-route:3128`, `PROXY_USERNAME` and
+  `PROXY_PASSWORD`. That proxy is palaia's route gateway, which forwards to
+  the owner's proxy or Tailscale exit node.
 
-```json
-"route": {
-  "type": "string",
-  "enum": ["direct", "proxy", "tailscale"],
-  "default": "direct",
-  "title": "How the browser reaches websites",
-  "description": "Through this server's own connection, through a proxy, or through an exit node of your tailnet (for example a computer at home)."
-},
-"proxy_url": {
-  "type": "string",
-  "title": "Proxy",
-  "description": "Only used with the proxy route. socks5://host:port or http://host:port, without user name or password."
-},
-"proxy_username": {
-  "type": "string",
-  "title": "Proxy user name",
-  "description": "Only used with the proxy route, if the proxy wants a sign-in."
-},
-"proxy_password": {
-  "type": "secret",
-  "title": "Proxy password",
-  "description": "Only used with the proxy route, if the proxy wants a sign-in."
-},
-"tailscale_auth_key": {
-  "type": "secret",
-  "title": "Tailscale auth key",
-  "description": "Only used with the Tailscale route. Create one in the Tailscale admin console (Settings, Keys). Needed for the first sign-in; the add-on keeps its sign-in afterwards."
-},
-"tailscale_exit_node": {
-  "type": "string",
-  "title": "Tailscale exit node",
-  "description": "Only used with the Tailscale route. The exit node's name or Tailscale IP address."
-}
-```
+The image reads these variables. `ROUTE=tailscale` is for running the image
+outside palaia:
+
+| Variable | Values |
+|----------|--------|
+| `ROUTE` | `direct` (the default): the server's own connection. `proxy`: through `PROXY_URL`. `tailscale`: through an exit node of the owner's tailnet |
+| `PROXY_URL` | `socks5://host:port` or `http://host:port`. Only scheme, host and port: an address with a user name or password in it is refused |
+| `PROXY_USERNAME` | The proxy's user name, if it wants one |
+| `PROXY_PASSWORD` | The proxy's password. Secret |
+| `TAILSCALE_AUTH_KEY` | An auth key from the Tailscale admin console. Secret. Needed for the first sign-in only |
+| `TAILSCALE_EXIT_NODE` | The exit node's name or Tailscale IP address, such as `home-router` or `100.101.102.103` |
 
 With a route, the browser can reach nothing except through it:
 
@@ -196,7 +175,7 @@ With a route, the browser can reach nothing except through it:
   initial environment (under `/proc`) still holds them. Neither appears in
   the log, in the status or in a tool result.
 
-Through Tailscale:
+Through Tailscale (`ROUTE=tailscale`, outside palaia):
 
 - tailscaled runs in userspace networking mode: no TUN device, no
   capabilities. The browser's device in the tailnet is named
@@ -211,9 +190,8 @@ Through Tailscale:
   exit node online and it answers a ping through the tailnet,
   `route-proxy.cjs` passes nothing on, because tailscaled would otherwise
   connect directly.
-- `TAILSCALE_LOGIN_SERVER` (not offered in the install form) points the
-  add-on at another control server, such as Headscale; the Tailscale smoke
-  test uses it.
+- `TAILSCALE_LOGIN_SERVER` points the add-on at another control server, such
+  as Headscale; the Tailscale smoke test uses it.
 
 ### Route status
 
@@ -222,13 +200,14 @@ container's health log (`docker inspect`, `State.Health.Log[].Output`):
 
 ```json
 {"mcp":"ok","route":{"route":"proxy","target":"proxy socks5://proxy.example.net:1080",
- "state":"reachable","detail":"proxy answers","checked_at":"…","last_ok_at":"…","last_error_at":null}}
+ "state":"reachable","detail":"proxy answers","checked_at":"…","last_ok_at":"…","last_error_at":null},
+ "sign_in":[{"site":"shop.example.com","since":"…"}]}
 ```
 
 `state` is `starting`, `reachable` or `unreachable`; `detail` says why
 (for example "the exit node home-router is offline" or "proxy … refused
 the user name or password"). With the direct route it is
-`{"mcp":"ok","route":{"route":"direct"}}`. The route is checked every 30
+`{"mcp":"ok","route":{"route":"direct"},"sign_in":[]}`. The route is checked every 30
 seconds (every 5 while it is down) and after every request that fails on
 it. A route that is down does not make the add-on unhealthy: the screen
 keeps working and pages say what is wrong. `route-proxy.cjs` also logs every
@@ -254,6 +233,67 @@ anything the process can reach and rewrite the site-access policy.
 `browser_evaluate`, which runs JavaScript inside the page and so under the
 browser's own rules, stays.
 
+Every answer to an action (`browser_navigate`, `browser_click` and so on)
+holds the page's snapshot itself, so no `browser_snapshot` call has to
+follow. Playwright MCP on its own would write the snapshot to a file and
+answer with a link to it, which no AI app can open here; `mcp-server.cjs`
+changes that. For new console messages the answer names
+`browser_console_messages`.
+
+### Files
+
+Every download goes to `/data/files/downloads` on the volume, whether an AI
+app or the owner on the screen started it (managed policy
+`DownloadDirectory`). `files.cjs` tells the AI apps and adds four tools:
+
+| Tool | What it does |
+|------|--------------|
+| `browser_downloads` | Lists the files as JSON: `{"files":[{"name","size","type","downloaded_at"}],"unfinished":0}`, newest first |
+| `browser_download_read` | The text of a PDF (with `pdftotext`) or text file, up to 50,000 characters per answer (`offset` goes on), or an image. With `as_file`, the unchanged file as an embedded resource, up to 20 MB |
+| `browser_download_delete` | Deletes one file |
+| `browser_file_add` | Brings in a file for an upload form, as text or base64, up to 20 MB, and returns the path for `browser_file_upload` and `browser_drop` |
+
+- The answer to the action that started a download names the file and its
+  size, under "Downloads". It waits up to 10 seconds for a download to finish.
+  A download that takes longer to start is named in the next answer.
+- An address that is a file is no error any more: it is downloaded, and the
+  page before it stays open. A PDF opens in Chromium's viewer, for the owner,
+  and is also saved, because no snapshot holds the viewer's content.
+- `browser_file_upload` and `browser_drop` also take a downloaded file by its
+  plain name. Otherwise they reach only files in `/data/files` and Playwright's
+  output folder, not the profile.
+- Downloads survive restarts and updates. The oldest are deleted when there
+  are more than 100 or they take more than 500 MB; the newest always stays.
+  Files brought in for uploads and unfinished downloads go at every start.
+- Chromium asks on the screen before it keeps some files, such as programs and
+  files from unencrypted (`http`) websites. Until the owner confirms, the download counts as unfinished.
+
+The owner reaches the files through an AI app; the dashboard has no page for
+them.
+
+### Sign-ins
+
+When a website asks for a sign-in, the answer says so under "Sign-in needed",
+names the site and tells the AI app to ask the owner to sign in on the
+browser's screen. `sign-in.cjs` decides this without judging the page's text.
+A page counts when
+
+- the site answered with HTTP 401, or
+- it shows a field for a user name or password (by the field's type and
+  `autocomplete`, not one for a new password), and either its address is that
+  of a sign-in page (`/login`, `sso.…` and the like) or the AI app had asked
+  for another page and was sent there.
+
+A login box in the header of an open page does not count. Not recognised are
+sign-in pages without such a field and address, for example one that only
+offers "Continue with …" buttons.
+
+The health check reports the sites too (`sign_in`, see "Route status"), so
+palaia can tell the owner. A site leaves the list when the page that was asked
+for opens, when the tab moves from the sign-in page to another page of the
+site (also when the owner signs in on the screen), after 24 hours, and at a
+restart.
+
 palaia itself marks every result of this add-on as untrusted content
 written by third parties, because it declares the `network` permission
 (the hub's `palaia_hub.upstream.untrusted`).
@@ -261,8 +301,8 @@ written by third parties, because it declares the `network` permission
 ## Volume
 
 `/data` is the add-on's named volume. The browser profile lives in
-`/data/profile` (cookies, local storage, logins), so it survives restarts and
-image updates. Treat it as a credential: whoever has the volume has the
+`/data/profile` (cookies, local storage, logins) and downloads in
+`/data/files/downloads`, so both survive restarts and image updates. Treat it as a credential: whoever has the volume has the
 logged-in sessions.
 
 The image contains an empty `/data` owned by uid/gid 1000. Docker fills a
@@ -282,7 +322,7 @@ The image is built for exactly what the supervisor always applies:
 - Runs as uid/gid 1000 (`node`).
 - Root filesystem read-only. Every runtime write goes to `/tmp` (`HOME`,
   X socket and lock, font and shader caches, Playwright output) or to
-  `/data` (the profile).
+  `/data` (the profile and the files).
 - Chromium runs with `--no-sandbox`: its sandbox needs user namespaces or a
   setuid helper, both unavailable without capabilities. The container is the
   isolation boundary.
@@ -361,19 +401,28 @@ the same network (using the image's own node as the client):
 1. waits for `healthy`, checks that `/data` belongs to 1000:1000 and that
    Chromium is already running;
 2. runs MCP `initialize` and `tools/list`, and calls `browser_navigate` to
-   `https://example.com`, expecting the title "Example Domain"; Chromium must
-   still be running after that session ended;
+   `https://example.com`, expecting the title "Example Domain" and the page's
+   snapshot in the answer, then `browser_click`, expecting the changed page
+   and a hint at the console message it caused; Chromium must still be
+   running after that session ended;
 3. fetches `:6080/vnc.html` (expects 200) and checks that ports 5900 (VNC)
    and 9222 (DevTools) are refused;
-4. sets a cookie and a local storage value, restarts the container while the
-   browser is open, and reads both back;
-5. checks that `docker stop` takes less than 10 seconds and exits 0;
-6. starts it again with site access `listed` and only `example.com`:
+4. opens a small website (`smoke/files-fixture.mjs`): a clicked download and
+   a PDF's address must be named in the answers, the PDF's text and the file
+   itself readable, a file brought in and a downloaded one arrive in an upload
+   form, and no file outside the two folders be reachable; a redirect to a
+   sign-in page and an HTTP 401 must be named in the answer and the health
+   check, a login box on an open page not, and the note must go after the
+   sign-in;
+5. sets a cookie and a local storage value, restarts the container while the
+   browser is open, and reads both back; the downloads must still be there;
+6. checks that `docker stop` takes less than 10 seconds and exits 0;
+7. starts it again with site access `listed` and only `example.com`:
    a request from that page to `https://example.org` must fail while one to
    `example.com` loads, `https://example.org` must be refused as a page, and
    neither the policy file nor a new file in its folder can be written from
    inside the container;
-7. starts it with `listed` and an empty list and expects it to stop with a
+8. starts it with `listed` and an empty list and expects it to stop with a
    message saying so.
 
 Step 2 also checks that `browser_run_code_unsafe` is not offered.
@@ -413,8 +462,8 @@ pull request.
 
 CI also runs `script/check-catalog-entry`: palaia's catalog entry for this
 add-on (its starter index on palaia's `main`) must name this image and the
-ports and settings `entrypoint.sh` uses, offer exactly the routes it knows,
-and declare `proxy_password` and `tailscale_auth_key` as secret settings. A
+ports and settings `entrypoint.sh` uses, and declare
+`"network_route": "settings"` without offering route fields of its own. A
 change to either side that breaks that shows up here.
 
 To look at the screen by hand on a development machine, publish the noVNC
@@ -424,8 +473,11 @@ and open `http://127.0.0.1:6080/`.
 ## Release
 
 A tag `v<version>` on `main` (an owner action) makes CI build both
-architectures, run the smoke test, and push
-`ghcr.io/byte5ai/palaia-browser:<version>`. `VERSION` and `CHANGELOG.md`
+architectures as OCI archives, run the smoke tests on the images loaded from
+them, and push those archives, with their provenance attestations, as
+`ghcr.io/byte5ai/palaia-browser:<version>` (`script/push-image`). Nothing is
+built a second time. Every pull request runs the same push against a
+throwaway registry (`smoke/push-test.sh`). `VERSION` and `CHANGELOG.md`
 are bumped together in the PR before the tag (SemVer: fix = patch, feature =
 minor). Images up to 0.1.0 were built from `v3/addons/browser` in palaia and
 published as `ghcr.io/byte5ai/palaia-addon-browser`. The run summary shows the

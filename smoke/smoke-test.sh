@@ -12,7 +12,10 @@
 # answers 200; neither the VNC port 5900 nor Chromium's DevTools port 9222 is
 # reachable from outside; a cookie and localStorage survive `docker restart`
 # while the browser is open; `docker stop` takes under 10 s and exits 0;
-# browser_run_code_unsafe is not offered. Then site access 'listed'
+# browser_run_code_unsafe is not offered. Files and sign-ins against a small
+# website (files-fixture.mjs): downloads are named, readable and kept across a
+# restart, uploads arrive, a sign-in page is named in the answer and in the
+# health check until the sign-in happened. Then site access 'listed'
 # (example.com only): example.org is refused as a page and as a request from
 # a page, and the policy cannot be changed from inside the container; an empty
 # list stops the add-on with a clear message. Cleans up after itself.
@@ -27,7 +30,7 @@ NAME="$RUN_ID-browser"
 MCP_URL="http://$NAME:8931/mcp"
 
 cleanup() {
-  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  docker rm -f "$NAME" "$NAME-site" >/dev/null 2>&1 || true
   docker volume rm "$VOL" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
 }
@@ -98,6 +101,23 @@ const net = require('node:net');
 })();
 EOF
 
+echo "== files and sign-ins"
+# On the browser's own loopback: from an unencrypted website elsewhere, Chromium
+# keeps a download only after the owner confirms it on the screen.
+SITE="http://127.0.0.1:8080"
+docker run -d -i --name "$NAME-site" --network "container:$NAME" --entrypoint node "$IMAGE" \
+  -e "$(cat "$HERE/files-fixture.mjs")" --input-type=module >/dev/null
+sign_ins() { docker exec "$NAME" node /opt/palaia-browser/healthcheck.mjs | sed -n 's/.*"sign_in":\(\[.*\]\)}$/\1/p'; }
+[[ "$(sign_ins)" == '[]' ]] || fail "the health check names a sign-in before any page: $(sign_ins)"
+client "$MCP_URL" files "$SITE" < "$HERE/client.mjs" || fail "files"
+client "$MCP_URL" signin "$SITE" < "$HERE/client.mjs" || fail "sign-in needed"
+[[ "$(sign_ins)" == *"\"site\":\"127.0.0.1\""* ]] || fail "the health check does not name the site: $(sign_ins)"
+echo "health check: sign_in $(sign_ins)"
+client "$MCP_URL" signedin < "$HERE/client.mjs" || fail "signed in"
+[[ "$(sign_ins)" == '[]' ]] || fail "the health check still names the site: $(sign_ins)"
+echo "health check: no sign-in needed any more"
+docker rm -f "$NAME-site" >/dev/null
+
 echo "== profile survives a restart (browser open while restarting)"
 probe="smoke$RANDOM"
 client "$MCP_URL" set "$probe" < "$HERE/client.mjs" || fail "set state"
@@ -106,6 +126,7 @@ echo "browser processes running before restart: $browser_procs"
 docker restart "$NAME" >/dev/null
 wait_healthy
 client "$MCP_URL" get "$probe" < "$HERE/client.mjs" || fail "profile did not survive the restart"
+client "$MCP_URL" kept < "$HERE/client.mjs" || fail "downloads did not survive the restart"
 
 echo "== docker stop"
 client "$MCP_URL" set "$probe" < "$HERE/client.mjs" >/dev/null || fail "reopen browser"

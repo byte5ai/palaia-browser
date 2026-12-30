@@ -3,6 +3,28 @@
 All notable changes to the palaia browser add-on. Versions follow
 [SemVer](https://semver.org/); `VERSION` holds the current one.
 
+## Unreleased
+
+- Files downloaded in the browser can be used: the answer names each download,
+  and AI apps can list, read and delete the files, get the file itself, and
+  bring one in for an upload form
+  ([#14](https://github.com/byte5ai/palaia-browser/issues/14)).
+- When a website asks for a sign-in, the answer says so and the health check
+  reports the site
+  ([#2](https://github.com/byte5ai/palaia-browser/issues/2)).
+- Uploads can no longer take files from all of `/tmp`, only from the folders
+  for files.
+
+## 0.2.1
+
+- After opening a page, clicking or any other action, the AI app gets the
+  page's content in the answer instead of a link to a file inside the
+  container that it cannot read
+  ([#15](https://github.com/byte5ai/palaia-browser/issues/15)). New console
+  messages are announced with the tool that returns them, not with a file.
+- The README describes how palaia's network route drives the browser's route
+  ([#13](https://github.com/byte5ai/palaia-browser/issues/13)).
+
 ## 0.2.0
 
 - The browser's traffic can take an owner-chosen route instead of the
