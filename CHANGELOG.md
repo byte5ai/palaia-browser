@@ -3,6 +3,22 @@
 All notable changes to the palaia browser add-on. Versions follow
 [SemVer](https://semver.org/); `VERSION` holds the current one.
 
+## 0.3.1
+
+- The browser opens public internet addresses only. Pages and AI apps can no
+  longer use it to reach other services on the server, in the home network or in
+  the tailnet, on any route
+  ([#24](https://github.com/byte5ai/palaia-browser/issues/24)). To open your
+  own, such as a NAS, enter its host name, address or range in the new setting
+  "Private addresses the browser may open".
+- When a page does not open, the AI app is told why.
+- On a route, the browser looks names up through the route at a public resolver
+  (Cloudflare, or Google if that does not answer) instead of leaving that to the
+  proxy.
+- Video calls in the browser need a server that relays them over TCP: WebRTC may
+  no longer send UDP past the check. `file://` addresses are closed on every
+  route.
+
 ## 0.3.0
 
 - Files downloaded in the browser can be used: the answer names each download,

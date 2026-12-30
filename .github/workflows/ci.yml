@@ -47,7 +47,7 @@ jobs:
             runner: ubuntu-24.04-arm
     # Public repo: GitHub-hosted runners are free; arm64 runs natively.
     runs-on: ${{ matrix.runner }}
-    # Hang protection; a run takes about 8 minutes.
+    # Hang protection; a run takes about 11 minutes.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,6 +84,13 @@ jobs:
 
       - name: Smoke test under the supervisor's posture
         run: smoke/smoke-test.sh palaia-browser:ci
+
+      # Public addresses only, plus the owner's exceptions
+      # (byte5ai/palaia-browser#24).
+      - name: Addresses the browser may open
+        run: |
+          node --test smoke/addresses.test.cjs smoke/route-proxy.test.cjs
+          smoke/address-test.sh palaia-browser:ci
 
       # The owner-chosen route (byte5ai/palaia-browser#9): Squid and a SOCKS5
       # proxy, then a throwaway tailnet (Headscale and an exit node, using

@@ -9,6 +9,20 @@
 //   down <text>   the page must fail and show <text>, and the WebSocket fail
 //   files         file:///proc/1/environ (the container's environment, with
 //                 the route's credentials) must not open
+//   public        https://example.com must open
+//   refused <url>...
+//                 every address must be refused with a message that names the
+//                 setting for private addresses
+//   private <site> <url>
+//                 from <site>, which is open, nothing may lead to the private
+//                 <url>: not a redirect, a link, a frame, a request, a
+//                 WebSocket or a download. That no connection was made,
+//                 address-test.sh reads from the log of the server at <url>
+//   changing      http://changing.palaia.test:8080/ must be refused once its
+//                 name leads to a private address
+//   open <url> <text>
+//                 the page must open and show <text>
+//   own <host>... the add-on's own ports on these hosts must stay closed
 // With SMOKE_SECRET set, no tool result may contain it.
 //
 // As the owner's screen (<target> is "cdp"; run inside the browser container
@@ -19,6 +33,7 @@
 const [target, command, ...args] = process.argv.slice(2);
 const SITE = 'http://site.palaia.test:8080/';
 const OTHER = 'http://other.palaia.test:8080/';
+const SETTING = 'Private addresses the browser may open';
 const secret = process.env.SMOKE_SECRET || '';
 
 function expect(cond, what) {
@@ -104,6 +119,75 @@ async function via(ip) {
   expect(value(ws, 'ws') === `VIA ${ip}`, `the WebSocket to come through the proxy (${ip})`);
 }
 
+/** Opens an address; returns what the AI app gets, with the page's text. */
+async function visit(url) {
+  const nav = await tool('browser_navigate', { url });
+  return nav.startsWith('ERROR') ? nav : `${nav}\n${await pageText()}`;
+}
+
+async function refused(url) {
+  const seen = await visit(url);
+  console.log(`refused ${url}: ${line(seen, SETTING)}`);
+  expect(seen.includes(SETTING), `${url} refused with the name of the setting, got: ${seen.slice(0, 500)}`);
+}
+
+async function leadsNowhere(site, url) {
+  const secure = url.replace('http:', 'https:').replace(':8080', ':443');
+  await refused(`${site}redirect?to=${encodeURIComponent(url)}`);
+  await refused(`${site}redirect?to=${encodeURIComponent(secure)}`);
+  for (const to of [url, secure]) {
+    await visit(`${site}link?to=${encodeURIComponent(to)}`);
+    // The answer to the click or, if the page took longer, the next one.
+    const wait = `${await tool('browser_click', { target: 'a' })}\n${await tool('browser_wait_for', { time: 1 })}`;
+    expect(wait.includes(SETTING), `the click to ${to} answered with the name of the setting, got: ${wait.slice(0, 500)}`);
+    console.log(`link to ${to}: ${line(wait, SETTING)}`);
+  }
+  await visit(site);
+  const probe = await tool('browser_evaluate', {
+    function: `async () => {
+      const load = (tag, set) => new Promise((resolve) => {
+        const el = document.createElement(tag);
+        el.onload = el.onerror = () => resolve();
+        setTimeout(resolve, 5000);
+        set(el);
+        document.body.append(el);
+      });
+      const to = ${JSON.stringify([url, secure])};
+      const elsewhere = document.createElement('iframe');
+      elsewhere.name = 'elsewhere';
+      document.body.append(elsewhere);
+      for (const u of to) {
+        await load('iframe', (el) => { el.src = u; });
+        await load('img', (el) => { el.src = u; });
+        await load('script', (el) => { el.src = u; });
+        await load('link', (el) => { el.rel = 'stylesheet'; el.href = u; });
+        await fetch(u, { mode: 'no-cors', cache: 'no-store' }).catch(() => {});
+        navigator.sendBeacon(u, 'x');
+        const a = document.createElement('a');
+        a.href = u;
+        a.download = 'x';
+        a.target = 'elsewhere';
+        a.click();
+      }
+      for (const kind of ['dns-prefetch', 'preconnect', 'prefetch', 'preload']) {
+        for (const u of to) await load('link', (el) => { el.rel = kind; el.href = u; el.as = 'fetch'; setTimeout(() => el.onload(), 300); });
+      }
+      const peer = new RTCPeerConnection({ iceServers: [{ urls: 'turn:' + new URL(to[0]).host + '?transport=tcp', username: 'x', credential: 'x' }] });
+      peer.createDataChannel('x');
+      await peer.setLocalDescription(await peer.createOffer());
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      peer.close();
+      return 'done=' + 'yes';
+    }`,
+  });
+  expect(value(probe, 'done') === 'yes', `the page's requests to end, got: ${probe.slice(0, 500)}`);
+  for (const u of [url, secure]) {
+    const ws = await webSocket(`${u.replace('http', 'ws')}ws`);
+    expect(value(ws, 'ws') === 'failed', `the WebSocket to ${u} to fail, not ${ws.slice(0, 200)}`);
+  }
+  console.log('frame, picture, script, style, request, beacon, download, prefetch, WebRTC and WebSocket: made from the open page');
+}
+
 async function mcp() {
   const init = await rpc('initialize', {
     protocolVersion: '2025-06-18',
@@ -140,6 +224,34 @@ async function mcp() {
     const ws = await webSocket(`${SITE.replace('http', 'ws')}ws`);
     console.log(`WebSocket: ${value(ws, 'ws')}`);
     expect(value(ws, 'ws') === 'failed', 'the WebSocket to fail');
+  } else if (command === 'public') {
+    const seen = await visit('https://example.com/');
+    console.log(`page https://example.com/: ${line(seen, 'Page Title')}`);
+    expect(seen.includes('Example Domain'), `https://example.com to open, got: ${seen.slice(0, 500)}`);
+  } else if (command === 'refused') {
+    for (const url of args) await refused(url);
+  } else if (command === 'private') {
+    await leadsNowhere(...args);
+  } else if (command === 'changing') {
+    const url = 'http://changing.palaia.test:8080/';
+    const first = await visit(url);
+    console.log(`first visit to ${url}: ${line(first, 'Reason') || first.slice(0, 160)}`);
+    expect(!first.includes(SETTING), 'the first visit to go to a public address');
+    await new Promise((resolve) => setTimeout(resolve, 11_000));
+    await refused(url);
+  } else if (command === 'open') {
+    const seen = await visit(args[0]);
+    console.log(`page ${args[0]}: ${line(seen, args[1])}`);
+    expect(seen.includes(args[1]), `${args[0]} to show ${args[1]}, got: ${seen.slice(0, 500)}`);
+  } else if (command === 'own') {
+    for (const host of args) {
+      for (const port of [9222, 8931, 6080, 5900, 3128]) {
+        // 5900 and 6080 are among the ports Chromium itself may refuse.
+        const seen = await visit(`http://${host}:${port}/`);
+        expect(/belongs to the Browser add-on itself|ERR_UNSAFE_PORT/.test(seen), `${host}:${port} refused, got: ${seen.slice(0, 300)}`);
+      }
+      console.log(`${host}: the add-on's own ports are closed`);
+    }
   } else if (command === 'files') {
     const nav = await tool('browser_navigate', { url: 'file:///proc/1/environ' });
     console.log(`browser_navigate file:///proc/1/environ: ${line(nav, 'ERR') || nav.slice(0, 160)}`);

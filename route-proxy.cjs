@@ -1,15 +1,27 @@
-// The browser's only way out when the owner chose a route (byte5ai/palaia-browser#9).
+// The browser's only way out, on every route (byte5ai/palaia-browser#9, #24).
 //
 // Chromium is told (by managed policy) to send every request to this proxy on
 // 127.0.0.1 and is unable to look up any name itself (--host-resolver-rules).
-// This process hands each request on to the owner's route, never anywhere
-// else:
 //
-//   ROUTE_UPSTREAM=socks5://host:port   a SOCKS5 proxy; names are resolved by
-//                                       the proxy (the request carries the
-//                                       name, never an address looked up here)
-//   ROUTE_UPSTREAM=http://host:port     an HTTP proxy: CONNECT for https and
-//                                       WebSockets, absolute-form for plain http
+// Which addresses: a page must not use the browser to reach the owner's other
+// services, so only public internet addresses are connected to, plus what the
+// owner entered in PRIVATE_ADDRESSES (addresses.cjs). This process looks a
+// name up itself, checks the answer and connects to exactly the address it
+// checked, so a name whose answer changes gains nothing. Redirects, frames,
+// downloads and WebSockets are new requests to this proxy and checked alike.
+//
+// Which way: ROUTE_UPSTREAM names it, and nothing leaves any other way:
+//
+//   empty                               this server's own connection
+//   ROUTE_UPSTREAM=socks5://host:port   a SOCKS5 proxy
+//   ROUTE_UPSTREAM=http://host:port     an HTTP proxy: CONNECT, also for plain
+//                                       http, because only a tunnel ends at the
+//                                       checked address
+//
+// On a route, names are looked up through the route as well (DNS over HTTPS at
+// a public resolver), never at this server's DNS. A name the owner entered in
+// PRIVATE_ADDRESSES goes to the route as a name, since often only the network
+// behind the route knows it.
 //
 // For a Tailscale exit node the entrypoint points ROUTE_UPSTREAM at the local
 // tailscaled's SOCKS5 server and sets ROUTE_TAILSCALE_SOCKET; requests are then
@@ -27,18 +39,39 @@
 // If the route is down, a request fails with a plain message instead of
 // leaving directly. The state of the route is written to ROUTE_STATUS_FILE as
 // one JSON object (route, target, state, detail, times), which the image's
-// health check reports.
+// health check reports. Chromium shows no message of ours for a failed https
+// request, so the latest reasons are kept in ROUTE_PROBLEMS_FILE, where
+// mcp-server.cjs reads them for the AI app's answer.
 'use strict';
 
 const http = require('node:http');
 const net = require('node:net');
 const fs = require('node:fs');
+const dns = require('node:dns');
+const https = require('node:https');
+const os = require('node:os');
+const tls = require('node:tls');
 const path = require('node:path');
+
+const { SETTING, isLocalhost, parseExceptions, plain, verdict } = require('./addresses.cjs');
 
 const LISTEN_HOST = '127.0.0.1';
 const CONNECT_TIMEOUT_MS = 15000;
 const PROBE_EVERY_MS = 30000;
 const PROBE_EVERY_DOWN_MS = 5000;
+// A name with several addresses: how long one may take before the next is tried.
+const NEXT_ADDRESS_MS = 4000;
+const MAX_ADDRESSES = 4;
+const LOOKUP_TIMEOUT_MS = 6000;
+// How long an answer is used again: a page opens many connections to one name.
+const LOOKUP_KEEP_MS = { least: 5000, direct: 10000, most: 60000 };
+const MAX_LOOKUPS_KEPT = 1000;
+// Public resolvers for the lookups through a route, asked by address.
+const RESOLVERS = [
+  { address: '1.1.1.1', path: '/dns-query' },
+  { address: '8.8.8.8', path: '/resolve' },
+];
+const PROBLEMS_KEPT = 50;
 
 function log(message) {
   process.stderr.write(`[palaia-browser] route: ${message}\n`);
@@ -55,8 +88,12 @@ const listenPort = Number(process.env.ROUTE_LISTEN_PORT);
 if (!Number.isInteger(listenPort) || listenPort < 1 || listenPort > 65535) {
   fatal('ROUTE_LISTEN_PORT is not a port number');
 }
-const routeKind = process.env.ROUTE_KIND || 'proxy';
+const routeKind = process.env.ROUTE_KIND || '';
+// Never assumed: a setting that got lost must not turn a route into none.
+if (!['direct', 'proxy', 'tailscale'].includes(routeKind)) fatal('ROUTE_KIND must be direct, proxy or tailscale');
+const direct = routeKind === 'direct';
 const statusFile = process.env.ROUTE_STATUS_FILE || '';
+const problemsFile = process.env.ROUTE_PROBLEMS_FILE || '';
 const tailscaleSocket = process.env.ROUTE_TAILSCALE_SOCKET || '';
 const routeLabel = process.env.ROUTE_LABEL || '';
 const username = process.env.ROUTE_USERNAME || '';
@@ -64,7 +101,7 @@ const password = process.env.ROUTE_PASSWORD || '';
 // Nothing below needs the secret in the environment any more.
 delete process.env.ROUTE_PASSWORD;
 
-const upstream = parseUpstream(process.env.ROUTE_UPSTREAM || '');
+const upstream = direct ? { scheme: 'direct' } : parseUpstream(process.env.ROUTE_UPSTREAM || '');
 if (typeof upstream === 'string') fatal(upstream);
 if (password && !username) {
   fatal('proxy_password is set but proxy_username is empty; set both, or neither');
@@ -74,6 +111,15 @@ if (upstream.scheme === 'socks5' && (Buffer.byteLength(username) > 255 || Buffer
 }
 if (username.includes(':') && upstream.scheme === 'http') {
   fatal('an HTTP proxy user name cannot contain ":"');
+}
+
+// The add-on's own ports (entrypoint.sh), which no setting opens.
+const ownPorts = new Set((process.env.ROUTE_OWN_PORTS || '').split(/\s+/).filter(Boolean).map(Number));
+let exceptions;
+try {
+  exceptions = parseExceptions(process.env.PRIVATE_ADDRESSES || '');
+} catch (err) {
+  fatal(err.message);
 }
 
 const allowed = (process.env.ROUTE_ALLOWED || '')
@@ -156,26 +202,35 @@ function setState(next, detail) {
 class RouteError extends Error {}
 /** The route works, but the site cannot be reached through it. */
 class TargetError extends Error {}
+/** The add-on's settings do not let the browser go there. */
+class BlockedError extends Error {}
 
 // ---------------------------------------------------------- connecting out
 
-function connectUpstream() {
+function connect(host, port, timeoutMs, failure) {
   return new Promise((resolve, reject) => {
-    const socket = net.connect({ host: upstream.host, port: upstream.port });
+    const socket = net.connect({ host, port });
     const timer = setTimeout(() => {
       socket.destroy();
-      reject(new RouteError(`no answer from ${routeLabel} within ${CONNECT_TIMEOUT_MS / 1000} s`));
-    }, CONNECT_TIMEOUT_MS);
+      reject(failure(`no answer within ${timeoutMs / 1000} s`));
+    }, timeoutMs);
     socket.once('connect', () => {
       clearTimeout(timer);
       socket.setNoDelay(true);
+      // Ends connections whose other side is gone; a quiet one may stay open.
+      socket.setKeepAlive(true, 60000);
       resolve(socket);
     });
     socket.once('error', (err) => {
       clearTimeout(timer);
-      reject(new RouteError(`cannot connect to ${routeLabel} (${err.code || err.message})`));
+      reject(failure(err.code || err.message));
     });
   });
+}
+
+function connectUpstream() {
+  return connect(upstream.host, upstream.port, CONNECT_TIMEOUT_MS,
+    (why) => new RouteError(`cannot connect to ${routeLabel} (${why})`));
 }
 
 /** Reads from `socket` until `enough(buffer)` returns a result other than undefined. */
@@ -351,6 +406,171 @@ function tunnel(host, port) {
   return upstream.scheme === 'socks5' ? socksTunnel(host, port) : httpTunnel(host, port);
 }
 
+// ----------------------------------------------------------- looking up names
+
+/** Asks one resolver through the route. Returns {addresses, ttl}. */
+function ask(resolver, name, type) {
+  return new Promise((resolve, reject) => {
+    const req = https.request({
+      host: resolver.address,
+      path: `${resolver.path}?name=${encodeURIComponent(name)}&type=${type}`,
+      headers: { accept: 'application/dns-json' },
+      agent: resolverAgent,
+    });
+    const timer = setTimeout(() => req.destroy(new TargetError('no answer')), LOOKUP_TIMEOUT_MS);
+    req.on('close', () => clearTimeout(timer));
+    req.on('error', (err) => {
+      // The resolver closed the kept connection just as it was used again.
+      if (req.reusedSocket && err.code === 'ECONNRESET') ask(resolver, name, type).then(resolve, reject);
+      else reject(err);
+    });
+    req.on('response', (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => (body += chunk));
+      res.on('error', reject);
+      res.on('end', () => {
+        try {
+          const answer = JSON.parse(body);
+          // 0: answered, 3: there is no such name.
+          if (res.statusCode !== 200 || ![0, 3].includes(answer.Status)) throw new Error('no usable answer');
+          const records = (answer.Answer || []).filter((record) => net.isIP(record.data));
+          resolve({ addresses: records.map((record) => record.data), ttl: Math.min(...records.map((record) => record.TTL)) });
+        } catch {
+          reject(new TargetError('no usable answer'));
+        }
+      });
+    });
+    req.end();
+  });
+}
+
+const resolverAgent = new https.Agent({ keepAlive: true, maxSockets: 8 });
+resolverAgent.createConnection = ({ host }, done) => {
+  tunnel(host, 443).then((socket) => {
+    const secure = tls.connect({ socket, host });
+    secure.once('secureConnect', () => done(null, secure));
+    secure.on('error', done);
+  }, done);
+};
+
+async function lookupThroughRoute(name) {
+  let failure;
+  for (const resolver of RESOLVERS) {
+    try {
+      for (const type of ['A', 'AAAA']) {
+        const { addresses, ttl } = await ask(resolver, name, type);
+        if (addresses.length) return { addresses, keepMs: ttl * 1000 };
+      }
+      return { addresses: [], keepMs: 0 };
+    } catch (err) {
+      if (err instanceof RouteError) throw err;
+      failure = err;
+    }
+  }
+  throw new TargetError(`the name ${name} could not be looked up through the route (${failure.message})`);
+}
+
+async function lookupHere(name) {
+  try {
+    const answers = await dns.promises.lookup(name, { all: true, order: 'ipv4first' });
+    return { addresses: answers.map((answer) => answer.address), keepMs: LOOKUP_KEEP_MS.direct };
+  } catch (err) {
+    if (err.code === 'ENOTFOUND' || err.code === 'ENODATA') return { addresses: [], keepMs: 0 };
+    throw new TargetError(`the name ${name} could not be looked up (${err.code || err.message})`);
+  }
+}
+
+const lookups = new Map(); // name -> { answer: Promise<string[]>, until }
+
+function lookup(name) {
+  const known = lookups.get(name);
+  if (known && known.until > Date.now()) return known.answer;
+  const entry = { until: Infinity };
+  entry.answer = (direct ? lookupHere : lookupThroughRoute)(name).then(
+    ({ addresses, keepMs }) => {
+      entry.until = Date.now() + (addresses.length ? Math.min(Math.max(keepMs, LOOKUP_KEEP_MS.least), LOOKUP_KEEP_MS.most) : 0);
+      return addresses;
+    },
+    (err) => {
+      entry.until = 0;
+      throw err;
+    },
+  );
+  lookups.delete(name);
+  lookups.set(name, entry);
+  if (lookups.size > MAX_LOOKUPS_KEPT) lookups.delete(lookups.keys().next().value);
+  return entry.answer;
+}
+
+// ------------------------------------------------------ the way to a website
+
+function isOwn(address) {
+  return Object.values(os.networkInterfaces()).flat().some((entry) => plain(entry.address) === address);
+}
+
+const nameOf = (host) => host.toLowerCase().replace(/\.$/, '');
+
+/** Whether `host` goes to the route as a name, unresolved: the owner entered it. */
+function goesByName(host) {
+  return !direct && !net.isIP(host) && !isLocalhost(nameOf(host)) && exceptions.hasName(nameOf(host));
+}
+
+/** The addresses of `host` the browser may connect to; throws if there is none. */
+async function addressesOf(host, port) {
+  const name = nameOf(host);
+  let addresses;
+  if (net.isIP(host)) addresses = [host];
+  else if (isLocalhost(name)) addresses = ['127.0.0.1', '::1'];
+  else addresses = await lookup(name);
+  if (!addresses.length) {
+    throw new TargetError(
+      `the name ${name} does not exist on the internet` +
+        (direct ? '' : `. If it belongs to the network behind the route, add it in the Browser add-on's settings under "${SETTING}"`),
+    );
+  }
+  const named = !net.isIP(host) && exceptions.hasName(name);
+  const judge = (address, byName) => verdict({ address, port, named: byName, exceptions, own: isOwn, ownPorts });
+  const verdicts = addresses.map((address) => judge(address, named));
+  const open = addresses.filter((_, index) => verdicts[index] === 'open');
+  if (open.length) return open.slice(0, MAX_ADDRESSES);
+  if (verdicts.includes('own')) {
+    throw new BlockedError(`${name}:${port} belongs to the Browser add-on itself and is never opened`);
+  }
+  // The entry that would open it: some addresses need to be entered themselves.
+  const entry = net.isIP(host) || addresses.some((address) => judge(address, true) === 'open') ? name : addresses[0];
+  throw new BlockedError(
+    `${name} ${net.isIP(host) ? 'is not a public internet address' : 'leads to an address that is not public'}. To let the browser open it, add ${entry} in the Browser add-on's settings under "${SETTING}"`,
+  );
+}
+
+/** A connection to `host`, on the browser's route, to an address that was checked. */
+async function open(host, port) {
+  if (goesByName(host)) {
+    // Where the name leads only the route knows, and it may lead back here.
+    if (ownPorts.has(port)) {
+      throw new BlockedError(
+        `port ${port} of ${nameOf(host)} is closed, because the Browser add-on uses this port itself. To let the browser open it, add its IP address in the Browser add-on's settings under "${SETTING}"`,
+      );
+    }
+    return tunnel(host, port);
+  }
+  const addresses = await addressesOf(host, port);
+  let failure;
+  for (const [index, address] of addresses.entries()) {
+    try {
+      if (!direct) return await tunnel(address, port);
+      const last = index === addresses.length - 1;
+      return await connect(address, port, last ? CONNECT_TIMEOUT_MS : NEXT_ADDRESS_MS,
+        (why) => new TargetError(`${nameOf(host)} does not answer (${why})`));
+    } catch (err) {
+      if (err instanceof RouteError) throw err;
+      failure = err;
+    }
+  }
+  throw failure;
+}
+
 // ------------------------------------------------------------- the checks
 
 function siteAllowed(host) {
@@ -368,7 +588,25 @@ function routeOpen() {
   }
 }
 
-function track(err) {
+const problems = [];
+/** Keeps why a request failed, for the AI app's answer and the log. */
+function note(host, err) {
+  if (err instanceof BlockedError && !problems.some((problem) => problem.host === host && problem.text === err.message)) {
+    log(`blocked: ${err.message}`);
+  }
+  problems.push({ host, at: Date.now(), text: err.message });
+  if (problems.length > PROBLEMS_KEPT) problems.shift();
+  if (!problemsFile) return;
+  try {
+    fs.writeFileSync(`${problemsFile}.new`, JSON.stringify(problems), { mode: 0o600 });
+    fs.renameSync(`${problemsFile}.new`, problemsFile);
+  } catch (writeError) {
+    log(`cannot write the problems file (${writeError.code || writeError.message})`);
+  }
+}
+
+function track(host, err) {
+  note(host, err);
   if (err instanceof RouteError) {
     setState('unreachable', err.message);
     schedule(PROBE_EVERY_DOWN_MS);
@@ -396,8 +634,9 @@ function refusal(host) {
   return plainPage(403, 'Blocked by the add-on settings', `The browser may not open ${host}: it is not on the list of allowed websites.`);
 }
 
-function routeDown(err) {
-  if (err instanceof TargetError) return plainPage(502, 'Site not reachable through the route', err.message);
+function failurePage(err) {
+  if (err instanceof BlockedError) return plainPage(403, 'Blocked by the add-on settings', `${err.message}.`);
+  if (err instanceof TargetError || direct) return plainPage(502, direct ? 'Site not reachable' : 'Site not reachable through the route', `${err.message}.`);
   return plainPage(502, 'Route unreachable', `The browser's route (${routeLabel}) is unreachable: ${err.message}. Nothing was sent directly.`);
 }
 
@@ -431,7 +670,8 @@ function sendPage(res, page) {
     res.destroy();
     return;
   }
-  res.writeHead(page.status, {
+  // With its own reason: a refused attempt may have left the site's behind.
+  res.writeHead(page.status, http.STATUS_CODES[page.status], {
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-store',
     'content-length': Buffer.byteLength(page.body),
@@ -461,60 +701,87 @@ async function onRequest(req, res) {
   try {
     routeOpen();
   } catch (err) {
-    sendPage(res, routeDown(err));
+    sendPage(res, failurePage(err));
     return;
   }
   const headers = endToEnd(req.headers);
   const options = { method: req.method, headers };
-  if (upstream.scheme === 'http') {
-    // Plain http goes to an HTTP proxy in absolute form (many proxies refuse
-    // CONNECT to ports other than 443).
+  const absolute = upstream.scheme === 'http' && goesByName(host);
+  if (absolute) {
+    // A name the owner entered goes to an HTTP proxy in absolute form (many
+    // proxies refuse CONNECT to ports other than 443).
     Object.assign(options, { host: upstream.host, port: upstream.port, path: target.href, agent: httpAgent });
     if (proxyAuthorization) headers['proxy-authorization'] = proxyAuthorization;
   } else {
     let socket;
     try {
-      socket = await tunnel(host, port);
+      socket = await open(host, port);
     } catch (err) {
-      track(err);
-      sendPage(res, routeDown(err));
+      track(host, err);
+      sendPage(res, failurePage(err));
+      return;
+    }
+    if (res.destroyed) {
+      socket.destroy();
       return;
     }
     Object.assign(options, {
       host,
       port,
       path: target.pathname + target.search,
+      // Without an `agent`: any agent, `false` included, would ignore this
+      // connection and open its own, to an address nobody checked.
       createConnection: () => socket,
     });
     headers.host = target.host;
   }
   const out = http.request(options, (upstreamRes) => {
-    if (upstream.scheme === 'http' && upstreamRes.statusCode === 407) {
+    if (absolute && upstreamRes.statusCode === 407) {
       upstreamRes.resume();
       const err = new RouteError(
         username ? `${routeLabel} refused the user name or password` : `${routeLabel} wants a user name and password`,
       );
-      track(err);
-      sendPage(res, routeDown(err));
+      track(host, err);
+      sendPage(res, failurePage(err));
       return;
     }
     markWorking();
-    res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, endToEnd(upstreamRes.headers));
+    try {
+      res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, endToEnd(upstreamRes.headers));
+    } catch {
+      // Node reads some answers that it refuses to write, such as status 099.
+      out.destroy(new Error('the site sent an answer that cannot be read'));
+      return;
+    }
     upstreamRes.pipe(res);
     upstreamRes.on('error', () => res.destroy());
   });
   // The tunnel was paused after its handshake; the HTTP client reads from it
   // once it is attached.
-  out.on('socket', (socket) => socket.resume());
-  out.setTimeout(CONNECT_TIMEOUT_MS * 8, () => out.destroy(new Error('timeout')));
+  out.on('socket', (socket) => {
+    socket.resume();
+    if (!socket.connecting) return;
+    const timer = setTimeout(() => out.destroy(new Error('timeout')), CONNECT_TIMEOUT_MS);
+    for (const event of ['connect', 'close']) socket.once(event, () => clearTimeout(timer));
+  });
+  // The browser gave up: so does the request.
+  res.on('close', () => {
+    if (!res.writableFinished) out.destroy();
+  });
+  // Browsers ask for WebSockets through CONNECT, so nobody asked to switch.
+  out.on('upgrade', (_, socket) => {
+    socket.destroy();
+    out.emit('error', new Error('the site answered with another protocol'));
+  });
   out.on('error', (err) => {
+    if (res.destroyed) return;
     const routeErr =
-      upstream.scheme === 'http' && !res.headersSent
+      absolute && !res.headersSent
         ? new RouteError(`cannot connect to ${routeLabel} (${err.code || err.message})`)
         : new TargetError(`the connection broke off (${err.code || err.message})`);
     if (!res.headersSent) {
-      track(routeErr);
-      sendPage(res, routeDown(routeErr));
+      track(host, routeErr);
+      sendPage(res, failurePage(routeErr));
     } else {
       res.destroy();
     }
@@ -523,7 +790,7 @@ async function onRequest(req, res) {
 }
 
 function markWorking() {
-  if (state.state !== 'reachable' && !tailscaleSocket) setState('reachable', 'working');
+  if (!direct && state.state !== 'reachable' && !tailscaleSocket) setState('reachable', 'working');
 }
 
 async function onConnect(req, clientSocket, head) {
@@ -533,7 +800,7 @@ async function onConnect(req, clientSocket, head) {
   try {
     const url = new URL(`http://${req.url}`);
     host = url.hostname.replace(/^\[(.*)\]$/, '$1');
-    port = Number(url.port);
+    port = Number(url.port || 80);
   } catch {
     host = '';
   }
@@ -548,19 +815,28 @@ async function onConnect(req, clientSocket, head) {
   let socket;
   try {
     routeOpen();
-    socket = await tunnel(host, port);
+    socket = await open(host, port);
   } catch (err) {
-    track(err);
+    track(host, err);
     // Chromium shows its own error page for a failed tunnel
-    // (ERR_TUNNEL_CONNECTION_FAILED); the reason is in the add-on's log and
-    // status.
-    clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+    // (ERR_TUNNEL_CONNECTION_FAILED); the reason is in the AI app's answer and,
+    // for the route and blocked addresses, in the add-on's log.
+    const status = err instanceof BlockedError ? '403 Forbidden' : '502 Bad Gateway';
+    clientSocket.end(`HTTP/1.1 ${status}\r\nContent-Length: 0\r\n\r\n`);
+    return;
+  }
+  if (clientSocket.destroyed) {
+    socket.destroy();
     return;
   }
   markWorking();
   socket.on('error', () => clientSocket.destroy());
   clientSocket.on('error', () => socket.destroy());
-  socket.on('close', () => clientSocket.destroy());
+  // A connection that ended is not torn down here: what the browser has not
+  // read yet still goes to it, then pipe() ends its side.
+  socket.on('close', () => {
+    if (!socket.readableEnded) clientSocket.destroy();
+  });
   clientSocket.on('close', () => socket.destroy());
   clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
   if (head && head.length) socket.write(head);
@@ -658,10 +934,10 @@ async function probe() {
 
 // ------------------------------------------------------------------ start
 
-const server = http.createServer({ requireHostHeader: false }, (req, res) => {
+const server = http.createServer({ requireHostHeader: false, requestTimeout: 0 }, (req, res) => {
   onRequest(req, res).catch((err) => {
     log(`request failed unexpectedly (${err.message})`);
-    sendPage(res, routeDown(new RouteError('internal error')));
+    sendPage(res, failurePage(new RouteError('internal error')));
   });
 });
 server.on('connect', (req, socket, head) => {
@@ -669,7 +945,12 @@ server.on('connect', (req, socket, head) => {
 });
 server.on('clientError', (err, socket) => socket.destroy());
 server.listen(listenPort, LISTEN_HOST, () => {
-  log(`passing the browser's traffic to ${routeLabel}` + (allowed.length ? ` (only ${allowed.join(', ')})` : ''));
+  log(
+    (direct ? "passing the browser's traffic on" : `passing the browser's traffic to ${routeLabel}`) +
+      (allowed.length ? ` (only ${allowed.join(', ')})` : '') +
+      `; private addresses: ${exceptions.count ? `${exceptions.count} from the settings` : 'none'}`,
+  );
+  if (direct) return;
   writeStatus();
   probe();
 });

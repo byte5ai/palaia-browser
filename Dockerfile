@@ -82,7 +82,7 @@ RUN printf '%s\n' \
 COPY entrypoint.sh /usr/local/bin/palaia-browser-entrypoint
 COPY healthcheck.mjs /opt/palaia-browser/healthcheck.mjs
 COPY mcp-server.cjs files.cjs sign-in.cjs cookies.cjs /opt/palaia-browser/
-COPY route-proxy.cjs /opt/palaia-browser/route-proxy.cjs
+COPY route-proxy.cjs addresses.cjs /opt/palaia-browser/
 COPY --from=tailscale /out/tailscale /out/tailscaled /usr/local/bin/
 
 # Chromium (Chrome for Testing) reads managed policies from this directory.

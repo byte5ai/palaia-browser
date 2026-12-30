@@ -8,9 +8,10 @@
 #      AI app is connected or not. Its DevTools port listens on 127.0.0.1 only.
 #   5. Playwright MCP (streamable HTTP on :8931/mcp), attached to that
 #      Chromium over CDP, so the AI apps use the same pages and sign-ins.
-# With a route other than 'direct' (byte5ai/palaia-browser#9) it first starts
-# the route: tailscaled (for a Tailscale exit node) and route-proxy.cjs, the
-# browser's only way out, on 127.0.0.1:3128.
+# Before them it starts route-proxy.cjs, the browser's only way out, on
+# 127.0.0.1:3128, which connects to public addresses only
+# (byte5ai/palaia-browser#24), and for a route through a Tailscale exit node
+# (byte5ai/palaia-browser#9) tailscaled.
 # If any of them exits, the others are stopped and the script exits non-zero,
 # so Docker's restart policy brings the add-on back as a whole. On SIGTERM or
 # SIGINT it stops Playwright MCP first, then Chromium (which flushes the
@@ -34,11 +35,8 @@ readonly DOWNLOADS_DIR=${FILES_DIR}/downloads
 # /etc/opt/chrome_for_testing/policies/managed, which the image links here
 # because the root filesystem is read-only.
 readonly POLICY_DIR=/tmp/chromium-policies
-# Requests to a site that is not allowed are sent to this proxy, where nothing
-# listens, so they fail. Port 9 (discard) is never used in the container.
-readonly DEAD_PROXY=http://127.0.0.1:9
-# With a route, Chromium sends everything to route-proxy.cjs here, which hands
-# it on to the owner's proxy or Tailscale exit node and nowhere else.
+# Chromium sends everything to route-proxy.cjs here, which connects to the
+# website itself or hands the request on to the owner's proxy or exit node.
 readonly ROUTE_PORT=3128
 readonly ROUTE_PROXY=http://127.0.0.1:${ROUTE_PORT}
 # tailscaled's SOCKS5 server, inside the container only.
@@ -48,6 +46,9 @@ readonly TAILSCALE_HOSTNAME=palaia-browser
 # The route's state, written by route-proxy.cjs and reported by the image's
 # health check (healthcheck.mjs reads the same path).
 readonly ROUTE_STATE_FILE=/tmp/runtime/route-status.json
+# Why requests failed, written by route-proxy.cjs for the AI apps' answers
+# (mcp-server.cjs reads the same path).
+readonly PROBLEMS_FILE=/tmp/runtime/route-problems.json
 
 export DISPLAY=":${DISPLAY_NUM}"
 
@@ -84,6 +85,12 @@ case "$SITE_ACCESS" in
     exit 1
     ;;
 esac
+
+# Addresses that are not public and that the browser may open all the same, from
+# the add-on's settings: host names (each with its subdomains), IP addresses and
+# ranges, separated by commas, spaces or new lines. Empty by default. Checked by
+# route-proxy.cjs, which refuses to start on an entry it cannot read.
+PRIVATE_ADDRESSES="${PRIVATE_ADDRESSES:-}"
 
 # How the browser reaches websites, from the add-on's settings:
 #   ROUTE=direct      (the default) through this server's own connection
@@ -133,39 +140,34 @@ case "$ROUTE" in
 esac
 
 # The policy directory is created on every start and then made read-only, so
-# nothing running as this user can write a policy into it later. With
-# 'listed' it holds three rules Chromium enforces for the owner's browsing and
-# the AI apps' alike:
-#   - URLBlocklist/URLAllowlist: pages, frames and redirects to any other
-#     site, file:// and chrome:// URLs are refused ("blocked by administrator").
-#   - ProxySettings: every other request (fetch, images, WebSockets, IP
-#     addresses, loopback) goes to the dead proxy and fails.
+# nothing running as this user can write a policy into it later. Chromium
+# enforces it for the owner's browsing and the AI apps' alike:
+#   - ProxySettings: every request goes to route-proxy.cjs, loopback included
+#     (<-loopback>). MaxConnectionsPerProxy: Chromium's limit of 32 connections
+#     per proxy would now hold for all tabs together; 99 is the most it takes.
 #   - WebRtcIPHandling: WebRTC may not send UDP around the proxy.
-# Chromium's --host-resolver-rules (below) also stops it from even looking up
-# the name of a site that is not allowed.
+#   - URLBlocklist: file:// stays closed, since the container's environment,
+#     readable under /proc, holds the route's credentials. With 'listed', pages,
+#     frames and redirects to any other site are refused too ("blocked by
+#     administrator"); route-proxy.cjs refuses every other request to them.
+# Chromium's --host-resolver-rules (below) also stops it from looking up any
+# name itself.
 # A restart may find the previous start's read-only policy still in /tmp.
 if ! { install -d -m 0755 "$POLICY_DIR" && find "$POLICY_DIR" -mindepth 1 -delete; }; then
   log "cannot prepare the policy directory"
   exit 1
 fi
-HOST_RULES=()
 POLICY_FILE="$POLICY_DIR/palaia-site-access.json"
-if [[ "$ROUTE" != direct ]]; then
-  # Everything goes to route-proxy.cjs, loopback included (<-loopback>), and
-  # Chromium may not look up any name itself, so no lookup or request leaves
-  # around the route. route-proxy.cjs enforces the list of allowed websites
-  # too. file:// stays closed: the container's environment, readable under
-  # /proc, holds the route's credentials.
-  if [[ "$SITE_ACCESS" == listed ]]; then
-    allow_json='"about:blank"'
-    for site in "${ALLOWED[@]}"; do allow_json+=", \"$site\""; done
-    url_rules="\"URLBlocklist\": [\"*\"], \"URLAllowlist\": [${allow_json}],"
-    log "site access: only ${ALLOWED[*]} (and their subdomains)"
-  else
-    url_rules='"URLBlocklist": ["file://*"],'
-    log "site access: every website"
-  fi
-  cat > "$POLICY_FILE" <<EOF || { log "cannot write the site-access policy"; exit 1; }
+if [[ "$SITE_ACCESS" == listed ]]; then
+  allow_json='"about:blank"'
+  for site in "${ALLOWED[@]}"; do allow_json+=", \"$site\""; done
+  url_rules="\"URLBlocklist\": [\"*\"], \"URLAllowlist\": [${allow_json}],"
+  log "site access: only ${ALLOWED[*]} (and their subdomains)"
+else
+  url_rules='"URLBlocklist": ["file://*"],'
+  log "site access: every website"
+fi
+cat > "$POLICY_FILE" <<EOF || { log "cannot write the site-access policy"; exit 1; }
 {
   ${url_rules}
   "ProxySettings": {
@@ -173,39 +175,12 @@ if [[ "$ROUTE" != direct ]]; then
     "ProxyServer": "${ROUTE_PROXY}",
     "ProxyBypassList": "<-loopback>"
   },
+  "MaxConnectionsPerProxy": 99,
   "WebRtcIPHandling": "disable_non_proxied_udp"
 }
 EOF
-  chmod 0444 "$POLICY_FILE"
-  HOST_RULES=(--host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1")
-  log "route: ${ROUTE_LABEL}"
-elif [[ "$SITE_ACCESS" == listed ]]; then
-  allow_json='"about:blank"' bypass='' rules='MAP * ~NOTFOUND'
-  for site in "${ALLOWED[@]}"; do
-    allow_json+=", \"$site\""
-    bypass+="$site;*.$site;"
-    rules+=", EXCLUDE $site, EXCLUDE *.$site"
-  done
-  cat > "$POLICY_FILE" <<EOF || { log "cannot write the site-access policy"; exit 1; }
-{
-  "URLBlocklist": ["*"],
-  "URLAllowlist": [${allow_json}],
-  "ProxySettings": {
-    "ProxyMode": "fixed_servers",
-    "ProxyServer": "${DEAD_PROXY}",
-    "ProxyBypassList": "${bypass}<-loopback>"
-  },
-  "WebRtcIPHandling": "disable_non_proxied_udp"
-}
-EOF
-  chmod 0444 "$POLICY_FILE"
-  HOST_RULES=(--host-resolver-rules="$rules")
-  log "site access: only ${ALLOWED[*]} (and their subdomains)"
-  log "route: direct"
-else
-  log "site access: every website"
-  log "route: direct"
-fi
+chmod 0444 "$POLICY_FILE"
+log "route: ${ROUTE_LABEL:-direct}"
 # Every download, the owner's and the AI apps' alike, goes to one folder
 # without asking, where browser_downloads finds it. PDFs are downloaded too: no
 # tool can read what Chromium's viewer shows.
@@ -221,7 +196,7 @@ mkdir -p "$HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$OUTPUT_DIR" "$PROFILE_DI
   "$DOWNLOADS_DIR" "$FILES_DIR/uploads" \
   || { log "cannot create runtime directories (is /tmp writable and /data mounted?)"; exit 1; }
 install -d -m 0700 "$XDG_RUNTIME_DIR"
-rm -f "$ROUTE_STATE_FILE"
+rm -f "$ROUTE_STATE_FILE" "$PROBLEMS_FILE"
 
 # Chromium's singleton lock names the hostname and PID of the browser that
 # held the profile. A container that was killed, or replaced on update, leaves
@@ -384,22 +359,25 @@ if [[ "$ROUTE" == tailscale ]]; then
   TAILSCALE_SETUP_PID=$!
 fi
 
-if [[ "$ROUTE" != direct ]]; then
-  log "starting the route proxy on 127.0.0.1:${ROUTE_PORT}"
+log "starting the route proxy on 127.0.0.1:${ROUTE_PORT}"
+# More threads than Node's four: each lookup of a name holds one.
+UV_THREADPOOL_SIZE=16 \
   ROUTE_KIND="$ROUTE" \
-    ROUTE_LISTEN_PORT="$ROUTE_PORT" \
-    ROUTE_UPSTREAM="$ROUTE_UPSTREAM" \
-    ROUTE_LABEL="$ROUTE_LABEL" \
-    ROUTE_USERNAME="$ROUTE_USER" \
-    ROUTE_PASSWORD="$proxy_password" \
-    ROUTE_ALLOWED="${ALLOWED[*]}" \
-    ROUTE_STATUS_FILE="$ROUTE_STATE_FILE" \
-    ROUTE_TAILSCALE_SOCKET="${TAILSCALE_SOCKET:-}" \
-    ROUTE_EXIT_NODE="${TAILSCALE_EXIT_NODE:-}" \
-    node /opt/palaia-browser/route-proxy.cjs &
-  PIDS[route]=$!
-  wait_for "the route proxy" 10 running_and route port_listening "$ROUTE_PORT"
-fi
+  ROUTE_LISTEN_PORT="$ROUTE_PORT" \
+  ROUTE_UPSTREAM="$ROUTE_UPSTREAM" \
+  ROUTE_LABEL="$ROUTE_LABEL" \
+  ROUTE_USERNAME="$ROUTE_USER" \
+  ROUTE_PASSWORD="$proxy_password" \
+  ROUTE_ALLOWED="${ALLOWED[*]}" \
+  ROUTE_STATUS_FILE="$ROUTE_STATE_FILE" \
+  ROUTE_PROBLEMS_FILE="$PROBLEMS_FILE" \
+  ROUTE_OWN_PORTS="$MCP_PORT $NOVNC_PORT $VNC_PORT $CDP_PORT $ROUTE_PORT $TAILSCALE_SOCKS_PORT" \
+  ROUTE_TAILSCALE_SOCKET="${TAILSCALE_SOCKET:-}" \
+  ROUTE_EXIT_NODE="${TAILSCALE_EXIT_NODE:-}" \
+  PRIVATE_ADDRESSES="$PRIVATE_ADDRESSES" \
+  node /opt/palaia-browser/route-proxy.cjs &
+PIDS[route]=$!
+wait_for "the route proxy" 10 running_and route port_listening "$ROUTE_PORT"
 
 log "starting Xvfb on :${DISPLAY_NUM} (${SCREEN})"
 Xvfb ":${DISPLAY_NUM}" -screen 0 "$SCREEN" -nolisten tcp -noreset &
@@ -434,7 +412,7 @@ log "starting Chromium (DevTools on 127.0.0.1:${CDP_PORT})"
   --window-position=0,0 \
   --window-size="${SCREEN_SIZE/x/,}" \
   --start-maximized \
-  "${HOST_RULES[@]}" \
+  --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" \
   about:blank &
 PIDS[chromium]=$!
 wait_for "Chromium's DevTools port" 30 port_listening "$CDP_PORT"

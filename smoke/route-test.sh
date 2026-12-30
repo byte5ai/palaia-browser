@@ -24,6 +24,9 @@
 #   2. HTTP proxy with site access 'listed' (site.palaia.test only): the
 #      listed site loads through the proxy; the unlisted one is refused as a
 #      page, as a request and as a WebSocket.
+#      Both proxies: a public page opens, its name looked up through the
+#      proxy; private addresses are refused, and so is the site itself while
+#      its name is not entered in the setting.
 #   3. The proxy stops: the page says "Route unreachable", the WebSocket
 #      fails, the health check reports the route unreachable.
 #   4. A wrong password: the page says the proxy refused it.
@@ -170,21 +173,34 @@ done
 
 echo "== 1. SOCKS5 route, every website"
 start_browser -e ROUTE=proxy -e PROXY_URL="socks5://$RUN_ID-socks:1080" \
-  -e PROXY_USERNAME="$USER_NAME" -e PROXY_PASSWORD="$PASSWORD"
+  -e PROXY_USERNAME="$USER_NAME" -e PROXY_PASSWORD="$PASSWORD" -e PRIVATE_ADDRESSES=palaia.test
 wait_route reachable
 client via "$SOCKS_IP" || fail "SOCKS5 route through MCP"
 screen http://site.palaia.test:8080/ "VIA $SOCKS_IP" || fail "SOCKS5 route on the owner's screen"
 client files || fail "file access"
+client public || fail "a public page through the SOCKS5 proxy"
+client refused "http://$DECOY_IP:8080/" "https://$DECOY_IP/" || fail "private addresses through the SOCKS5 proxy"
 
 echo "== 2. HTTP proxy route, only site.palaia.test"
 start_browser -e ROUTE=proxy -e PROXY_URL="http://$RUN_ID-squid:3128" \
   -e PROXY_USERNAME="$USER_NAME" -e PROXY_PASSWORD="$PASSWORD" \
-  -e SITE_ACCESS=listed -e ALLOWED_SITES=site.palaia.test
+  -e SITE_ACCESS=listed -e ALLOWED_SITES=site.palaia.test -e PRIVATE_ADDRESSES=site.palaia.test
 client listed "$SQUID_IP" || fail "HTTP proxy route with listed sites"
 screen http://site.palaia.test:8080/ "VIA $SQUID_IP" || fail "HTTP proxy route on the owner's screen"
 wait_route reachable
 
+echo "== HTTP proxy route, no private address entered"
+start_browser -e ROUTE=proxy -e PROXY_URL="http://$RUN_ID-squid:3128" \
+  -e PROXY_USERNAME="$USER_NAME" -e PROXY_PASSWORD="$PASSWORD"
+wait_route reachable
+client public || fail "a public page through the HTTP proxy"
+# The name exists only behind the route; the message says how to open it.
+client refused http://site.palaia.test:8080/ "http://$DECOY_IP:8080/" "https://$DECOY_IP/" || fail "private addresses through the HTTP proxy"
+
 echo "== 3. the proxy stops"
+start_browser -e ROUTE=proxy -e PROXY_URL="http://$RUN_ID-squid:3128" \
+  -e PROXY_USERNAME="$USER_NAME" -e PROXY_PASSWORD="$PASSWORD" -e PRIVATE_ADDRESSES=palaia.test
+wait_route reachable
 docker stop "$RUN_ID-squid" >/dev/null
 client down "Route unreachable" || fail "route down"
 wait_route unreachable
@@ -192,7 +208,7 @@ docker start "$RUN_ID-squid" >/dev/null
 
 echo "== 4. a wrong password"
 start_browser -e ROUTE=proxy -e PROXY_URL="socks5://$RUN_ID-socks:1080" \
-  -e PROXY_USERNAME="$USER_NAME" -e PROXY_PASSWORD="wrong-$PASSWORD"
+  -e PROXY_USERNAME="$USER_NAME" -e PROXY_PASSWORD="wrong-$PASSWORD" -e PRIVATE_ADDRESSES=palaia.test
 wait_route unreachable
 client down "refused the user name or password" || fail "wrong password"
 
@@ -215,7 +231,7 @@ grep -qF "$PASSWORD" <<<"$(docker inspect -f '{{range .State.Health.Log}}{{.Outp
 echo "password: not in the log, the health check or any tool result"
 
 echo "== control: without a route the same page leaks, and the observers see it"
-start_browser
+start_browser -e PRIVATE_ADDRESSES=palaia.test
 client down DIRECT >/dev/null 2>&1 || true
 logged "$RUN_ID-dns" 'QUERY site.palaia.test ' \
   || fail "control: the DNS observer did not see the direct lookup"
