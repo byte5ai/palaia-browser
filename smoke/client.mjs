@@ -5,7 +5,9 @@
 //
 // Commands:
 //   basic         initialize, list tools, navigate to https://example.com,
-//                 expect the page title "Example Domain"
+//                 expect the page title "Example Domain" and the page's
+//                 content in the answer; click its link and expect the same,
+//                 with no link to a file inside the container
 //   set <value>   navigate, store <value> in a cookie and in localStorage
 //   get <value>   navigate, expect <value> in both
 //   listed        with site access limited to example.com: navigate there,
@@ -80,7 +82,27 @@ async function main() {
   console.log(`browser_navigate: ${titleLine.trim()}`);
   expect(titleLine.includes('Example Domain'), 'page title "Example Domain"');
 
-  if (command === 'listed') {
+  if (command === 'basic') {
+    // No tool can read a file in the container, so an answer must hold the
+    // page itself and never a link to one (byte5ai/palaia-browser#15).
+    const inline = (name, text) => {
+      expect(!/\]\([^)]*\.yml\)|\.log#L/.test(text), `no link to a file in the ${name} answer: ${text.slice(0, 500)}`);
+      expect(/### Snapshot\n```yaml\n[^]*\[ref=/.test(text), `the page snapshot in the ${name} answer: ${text.slice(0, 500)}`);
+      console.log(`${name}: the answer holds the page snapshot`);
+    };
+    inline('browser_navigate', nav);
+    expect(/link "[^"]+" \[ref=/.test(nav), "the page's link in the browser_navigate answer");
+    // A message on the console, written while the click runs, adds the hint.
+    await tool('browser_evaluate', {
+      function: `() => { document.addEventListener('click', (e) => { e.preventDefault(); console.error('palaia-smoke'); document.querySelector('a').textContent = 'palaia clicked'; }); }`,
+    });
+    const click = await tool('browser_click', { target: 'a' });
+    inline('browser_click', click);
+    expect(click.includes('link "palaia clicked"'), 'the page as it is after the click');
+    expect(click.includes('call browser_console_messages'), `a hint at the console messages: ${click.slice(0, 500)}`);
+    expect((await tool('browser_console_messages', {})).includes('palaia-smoke'), 'the console message');
+    console.log('browser_click: console messages hinted at and readable');
+  } else if (command === 'listed') {
     const out = await tool('browser_evaluate', {
       function: `async () => {
         const probe = (u) => fetch(u, { mode: 'no-cors', cache: 'no-store' }).then(() => 'ok', () => 'blocked');

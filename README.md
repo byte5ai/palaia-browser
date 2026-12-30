@@ -18,7 +18,8 @@ One container runs:
   `0.0.86` (pinned in `package.json` and `package-lock.json`), attached to
   that Chromium over CDP, so AI apps use the owner's tabs and sign-ins. It
   is started through `mcp-server.cjs`, which withholds the one tool that
-  runs arbitrary code (see "Tools" below).
+  runs arbitrary code and puts the page's content into the answers (see
+  "Tools" below).
 - **x11vnc** on the display, listening on `127.0.0.1:5900` inside the
   container only.
 - **websockify** on port 6080 (VNC over a WebSocket), bridged to that local
@@ -230,6 +231,13 @@ anything the process can reach and rewrite the site-access policy.
 `browser_evaluate`, which runs JavaScript inside the page and so under the
 browser's own rules, stays.
 
+Every answer to an action (`browser_navigate`, `browser_click` and so on)
+holds the page's snapshot itself, so no `browser_snapshot` call has to
+follow. Playwright MCP on its own would write the snapshot to a file and
+answer with a link to it, which no AI app can open here; `mcp-server.cjs`
+changes that. For new console messages the answer names
+`browser_console_messages`.
+
 palaia itself marks every result of this add-on as untrusted content
 written by third parties, because it declares the `network` permission
 (the hub's `palaia_hub.upstream.untrusted`).
@@ -337,8 +345,10 @@ the same network (using the image's own node as the client):
 1. waits for `healthy`, checks that `/data` belongs to 1000:1000 and that
    Chromium is already running;
 2. runs MCP `initialize` and `tools/list`, and calls `browser_navigate` to
-   `https://example.com`, expecting the title "Example Domain"; Chromium must
-   still be running after that session ended;
+   `https://example.com`, expecting the title "Example Domain" and the page's
+   snapshot in the answer, then `browser_click`, expecting the changed page
+   and a hint at the console message it caused; Chromium must still be
+   running after that session ended;
 3. fetches `:6080/vnc.html` (expects 200) and checks that ports 5900 (VNC)
    and 9222 (DevTools) are refused;
 4. sets a cookie and a local storage value, restarts the container while the
