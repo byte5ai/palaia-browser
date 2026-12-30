@@ -89,7 +89,7 @@ start_browser() {
   docker run -d --name "$NAME" --network "$NEAR" --dns "$DNS_IP" --init \
     --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp \
     --shm-size 256m --memory 1g --pids-limit 512 \
-    -e ROUTE=tailscale -e TAILSCALE_EXIT_NODE=exitnode -e TAILSCALE_LOGIN_SERVER="http://$HS:8080" \
+    -e PRIVATE_ADDRESSES=palaia.test -e ROUTE=tailscale -e TAILSCALE_EXIT_NODE=exitnode -e TAILSCALE_LOGIN_SERVER="http://$HS:8080" \
     "$@" -v "$VOL:/data" "$IMAGE" >/dev/null
 }
 
@@ -171,6 +171,9 @@ start_browser -e TAILSCALE_AUTH_KEY="$KEY"
 wait_route reachable 120
 client via "$EXIT_FAR_IP" || fail "exit node route through MCP"
 screen http://site.palaia.test:8080/ "VIA $EXIT_FAR_IP" || fail "exit node route on the owner's screen"
+
+client public || fail "a public page through the exit node"
+client refused "http://$DECOY_IP:8080/" "http://$EXIT_FAR_IP:8080/" || fail "private addresses through the exit node"
 
 echo "== 2. signs in again from the volume, without the auth key"
 start_browser

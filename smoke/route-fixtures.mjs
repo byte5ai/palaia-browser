@@ -4,7 +4,8 @@
 //   site          the website behind the route, on a network only the proxies
 //                 reach. HTTP on :8080 answers "VIA <client address>", and a
 //                 WebSocket on /ws sends the same, so a page shows which
-//                 address the request came from.
+//                 address the request came from. /redirect?to=<url> sends the
+//                 browser on, /link?to=<url> shows a page with a link there.
 //   decoy         listens on :80, :443 and :8080 and logs every connection
 //                 ("DIRECT <address>"). The DNS observer below points every
 //                 name at it, so a request that left the browser directly
@@ -16,7 +17,8 @@
 //                 With "forward", only names under palaia.test get the decoy;
 //                 every other query is passed to Docker's own resolver (the
 //                 Tailscale test needs real answers for the tailnet's control
-//                 and relay servers).
+//                 and relay servers). The name changing.palaia.test gets the
+//                 public address 1.1.1.1 the first time and <ip> from then on.
 
 import dgram from 'node:dgram';
 import http from 'node:http';
@@ -33,8 +35,11 @@ if (role === 'site') {
   const server = http.createServer((req, res) => {
     const via = clientAddress(req.socket);
     console.log(`GET ${req.headers.host}${req.url} from ${via}`);
+    const { pathname, searchParams } = new URL(req.url, 'http://site');
+    const to = searchParams.get('to');
+    if (pathname === '/redirect') return res.writeHead(302, { location: to }).end();
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-    res.end(`<!DOCTYPE html><title>route probe</title><p id="via">VIA ${via}</p>\n`);
+    res.end(`<!DOCTYPE html><title>route probe</title><p id="via">VIA ${via}</p>${pathname === '/link' ? `<a href="${to}">on</a>` : ''}\n`);
   });
   server.on('upgrade', (req, socket) => {
     const via = clientAddress(socket);
@@ -57,7 +62,9 @@ if (role === 'site') {
     net
       .createServer((socket) => {
         console.log(`DIRECT ${clientAddress(socket)} -> :${port}`);
-        socket.end('HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<title>DIRECT</title>DIRECT\n');
+        socket.on('error', () => {});
+        socket.once('data', () =>
+          socket.end('HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<title>DIRECT</title>DIRECT\n'));
       })
       .listen(port);
   }
@@ -66,6 +73,7 @@ if (role === 'site') {
   const answer = (arg || '').split('.').map(Number);
   if (answer.length !== 4) throw new Error('usage: dns <IPv4 address to answer with>');
   const server = dgram.createSocket('udp4');
+  let changed = false;
   server.on('message', (msg, rinfo) => {
     if (msg.length < 12) return;
     let offset = 12;
@@ -104,7 +112,9 @@ if (role === 'site') {
       rr.writeUInt16BE(1, 4); // IN
       rr.writeUInt32BE(5, 6); // TTL
       rr.writeUInt16BE(4, 10);
-      answer.forEach((b, i) => rr.writeUInt8(b, 12 + i));
+      const first = name === 'changing.palaia.test' && !changed;
+      if (first) changed = true;
+      (first ? [1, 1, 1, 1] : answer).forEach((b, i) => rr.writeUInt8(b, 12 + i));
       parts.push(rr);
     }
     server.send(Buffer.concat(parts), rinfo.port, rinfo.address);

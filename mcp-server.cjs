@@ -33,7 +33,11 @@
 // 3. Files (files.cjs) and sign-ins (sign-in.cjs). Their tools join the list,
 // and their notes go into the answer as sections of their own.
 //
-// 4. Credentials in network requests. The owner signs in on the screen, and
+// 4. Why a page did not open (byte5ai/palaia-browser#24). For https Chromium
+// only says that the tunnel failed; route-proxy.cjs knows the reason, such as a
+// private address the owner has not opened, and it joins the answer.
+//
+// 5. Credentials in network requests. The owner signs in on the screen, and
 // Playwright MCP keeps the requests of every tab. browser_network_request would
 // hand an AI app what they sent and got: the password, cookies, tokens. No
 // filter knows every form these take, so the tool is withheld as well. The list
@@ -47,6 +51,7 @@ const { tools } = require('playwright-core/lib/coreBundle');
 const packageJSON = require('@playwright/mcp/package.json');
 const files = require('./files.cjs');
 const signIn = require('./sign-in.cjs');
+const fs = require('node:fs');
 
 const list = tools.browserTools;
 for (const name of WITHHELD) {
@@ -144,6 +149,19 @@ const ACTS = new Set([
 const STARTS_DOWNLOAD = new Set(['browser_click', 'browser_press_key', 'browser_handle_dialog']);
 const TAKES_FILES = new Set(['browser_file_upload', 'browser_drop']);
 
+const PROBLEMS_FILE = process.env.PALAIA_BROWSER_PROBLEMS_FILE || '/tmp/runtime/route-problems.json';
+/** Why the page the browser went to since `start` did not open, if the route proxy knows. */
+function whyNot(start, address) {
+  let problems;
+  try {
+    problems = JSON.parse(fs.readFileSync(PROBLEMS_FILE, 'utf8')).filter((problem) => problem.at >= start);
+  } catch {
+    return undefined;
+  }
+  const host = URL.canParse(address) ? new URL(address).hostname.replace(/^\[(.*)\]$/, '$1') : undefined;
+  return (problems.findLast((problem) => problem.host === host) || problems.at(-1))?.text;
+}
+
 for (const tool of list) {
   const { handle } = tool;
   const { name } = tool.schema;
@@ -155,6 +173,7 @@ for (const tool of list) {
     if (!ACTS.has(name)) return handle(context, params, response, signal);
 
     const opens = name === 'browser_navigate';
+    const start = Date.now();
     if (opens) signIn.navigating(context.currentTab());
     const navigation = opens ? await files.watchNavigation(await context.ensureTab()) : undefined;
     let failure;
@@ -168,7 +187,11 @@ for (const tool of list) {
     } finally {
       navigation?.stop();
     }
-    if (failure && !isFile) throw failure;
+    if (failure && !isFile) {
+      const reason = /ERR_TUNNEL_CONNECTION_FAILED/.test(failure.message) && whyNot(start, params.url);
+      if (reason) failure.message += `\nReason: ${reason}.`;
+      throw failure;
+    }
     const downloads = await files.news(context, {
       startMs: isFile ? 3000 : STARTS_DOWNLOAD.has(name) ? 300 : 0,
     });
@@ -177,7 +200,10 @@ for (const tool of list) {
       response.addTextResult('The address is a file, which was downloaded. The page before it is still open.');
       response.setIncludeSnapshot();
     }
+    // A click can lead to a page that does not open, too.
+    const reason = /^chrome-error:/.test(context.currentTab()?.page.url() || '') && whyNot(start);
     response.palaiaNotes = {
+      'Page not opened': reason ? [`- ${reason}.`] : [],
       Downloads: downloads,
       'Sign-in needed': await signIn.check(context.currentTab(), opens && !isFile ? params.url : undefined),
     };

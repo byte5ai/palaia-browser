@@ -27,9 +27,11 @@ One container runs:
   VNC.
 - **tini**, which reaps zombie processes and forwards signals to the
   entrypoint script.
-- Only with a route other than `direct` (see "Settings: how the browser
-  reaches websites"): **route-proxy.cjs**, the browser's only way out, on
-  `127.0.0.1:3128`, and for a Tailscale exit node **tailscaled** in
+- **route-proxy.cjs**, the browser's only way out, on `127.0.0.1:3128`. It
+  connects to public addresses only (see "Settings: private addresses") and
+  takes the route the owner chose (see "Settings: how the browser reaches
+  websites").
+- Only for a route through a Tailscale exit node: **tailscaled** in
   userspace networking mode, with its SOCKS5 server on `127.0.0.1:1055`.
   Tailscale `1.106.6` is pinned by version and SHA-256 in the `Dockerfile`.
 
@@ -77,6 +79,11 @@ palaia's bundled add-on index ([`v3/server/src/palaia_hub/market/data/starter-in
       "type": "string",
       "title": "Allowed websites",
       "description": "Only used when the browser may open listed websites only. Domain names separated by commas, such as example.com, mail.example.org. Each includes its subdomains."
+    },
+    "private_addresses": {
+      "type": "string",
+      "title": "Private addresses the browser may open",
+      "description": "By default the browser opens public internet addresses only. To let it open a device or service in your own network, enter its host name, IP address or range, separated by commas, such as nas.example.com, 192.168.1.20, 192.168.1.0/24."
     }
   }
 }
@@ -90,13 +97,10 @@ owner on the screen alike (it is one browser):
   except the new-tab page. A managed policy (`URLBlocklist` `*` plus
   `URLAllowlist`) does this.
 - Every other request a page makes (fetch, images, scripts, WebSockets,
-  addresses given as IP numbers, the container's own loopback) goes to a
-  proxy at `127.0.0.1:9` where nothing listens, and fails. Only the listed
-  sites bypass it (policy `ProxySettings`).
-- WebRTC may not send UDP around that proxy (policy `WebRtcIPHandling`).
-- Chromium does not even look up the name of a site that is not listed
-  (`--host-resolver-rules`), so a page cannot leak data through DNS
-  queries.
+  addresses given as IP numbers) goes to `route-proxy.cjs` like all of the
+  browser's traffic, which refuses it unless the site is listed.
+- The name of a site that is not listed is not even looked up, so a page cannot
+  leak data through DNS queries.
 
 The entrypoint writes the policy to `/tmp/chromium-policies` (the image links
 `/etc/opt/chrome_for_testing/policies/managed` there, as the root filesystem
@@ -114,6 +118,40 @@ Consequences the owner should know:
   starting a browser that reaches nothing: `listed` with an empty list, a
   value of `site_access` other than `all` or `listed`, or an entry that is
   not a domain name.
+
+## Settings: private addresses
+
+The browser runs beside the owner's other services, and both web pages and AI
+apps decide where it goes. So it opens public internet addresses only, on every
+route. Closed are this server and the add-on itself, private and link-local
+networks, the tailnet (`100.64.0.0/10`), IPv6 local addresses and every other
+range that is not public, in every spelling (`::ffff:10.0.0.1`).
+
+| Field | Variable | Values |
+|-------|----------|--------|
+| `private_addresses` | `PRIVATE_ADDRESSES` | What the browser may open all the same: host names (each includes its subdomains), IP addresses and ranges such as `nas.example.com, 192.168.1.20, 192.168.1.0/24`, separated by commas, spaces or new lines. Empty by default |
+
+- Chromium sends every request to `route-proxy.cjs` on `127.0.0.1:3128`, loopback
+  included (managed policy `ProxySettings`), WebRTC may not send UDP around it
+  (`WebRtcIPHandling`), and Chromium looks up no name itself
+  (`--host-resolver-rules`). A redirect, a frame, a download or a WebSocket is a
+  request like any other.
+- `route-proxy.cjs` looks the name up, checks the addresses (`addresses.cjs`) and
+  connects to exactly the address it checked. A name that later leads somewhere
+  else is checked again.
+- A refused `http` page says so and names the setting. For `https` Chromium
+  shows its own error page (`ERR_TUNNEL_CONNECTION_FAILED`). The AI app's
+  answer and the add-on's log give the reason in both cases.
+- An entry that is a host name opens private networks, but not this server's
+  loopback or a link-local address, where cloud servers hand out credentials.
+  Those need an entry that is an address or a range.
+- The add-on's own ports (8931, 6080, 5900, 9222, 3128, 1055) stay closed
+  whatever the setting says.
+- With `site_access` `listed`, a private site has to be in both settings.
+- An entry that cannot be read stops the add-on with a message in its log.
+
+The server's own public address counts as public: what listens there is open to
+the internet and needs its own protection.
 
 ## Settings: how the browser reaches websites
 
@@ -149,15 +187,16 @@ outside palaia:
 
 With a route, the browser can reach nothing except through it:
 
-- Chromium sends every request to `route-proxy.cjs` on `127.0.0.1:3128`
-  (managed policy `ProxySettings`, loopback included, so a page cannot
-  reach the container's own ports either), WebRTC may not send UDP around
-  it (`WebRtcIPHandling`), and Chromium looks up no name itself
-  (`--host-resolver-rules`). Every name goes to the route as a name and is
-  resolved there: by the proxy, or through the exit node.
-- `route-proxy.cjs` hands each request to the route and nowhere else.
-  `https` and WebSockets go through a tunnel (SOCKS5, or `CONNECT` on an
-  HTTP proxy), plain `http` to an HTTP proxy in absolute form. The proxy's
+- `route-proxy.cjs`, which gets all of Chromium's requests, looks names up
+  through the route as well: DNS over HTTPS at `1.1.1.1` (Cloudflare), or
+  `8.8.8.8` (Google) if that does not answer. This server's DNS never sees them.
+  The route then gets the checked address. A name from `private_addresses` goes
+  to the route as a name and is resolved there, since often only the network
+  behind the route knows it.
+- `route-proxy.cjs` hands each request to the route and nowhere else, through a
+  tunnel (SOCKS5, or `CONNECT` on an HTTP proxy). An HTTP proxy that allows
+  `CONNECT` for `https` only cannot open plain `http` pages, except those from
+  `private_addresses`, which it gets in absolute form. The proxy's
   user name and password are used only towards the proxy; Chromium never
   sees them, so no sign-in dialog ever appears on the screen.
 - If the route is down, nothing falls back to direct. A plain `http` page
@@ -186,7 +225,7 @@ Through Tailscale (`ROUTE=tailscale`, outside palaia):
 - The exit node must be approved as one in the admin console, and the
   tailnet's access rules must let `palaia-browser` use it. An exit node
   gives access to the internet, not to its own local network.
-- Names are resolved through the exit node. Until tailscaled reports the
+- Until tailscaled reports the
   exit node online and it answers a ping through the tailnet,
   `route-proxy.cjs` passes nothing on, because tailscaled would otherwise
   connect directly.
@@ -446,6 +485,18 @@ the same network (using the image's own node as the client):
    message saying so.
 
 Step 2 also checks that `browser_run_code_unsafe` is not offered.
+
+```bash
+node --test smoke/addresses.test.cjs
+smoke/address-test.sh palaia-browser:dev
+```
+
+These check which addresses the browser opens. The first covers the ranges and
+the setting (`addresses.cjs`). The second needs Docker and internet access: from
+an open page, a redirect, a link, a frame, a request, a WebSocket, a download,
+WebRTC and a name whose address changes must not lead to a private server that
+logs every connection; the add-on's own ports stay closed even with every
+address entered; entries by name and by range open what they name.
 
 ```bash
 smoke/route-test.sh palaia-browser:dev

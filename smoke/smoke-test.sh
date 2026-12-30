@@ -102,9 +102,16 @@ const net = require('node:net');
 EOF
 
 echo "== files and sign-ins"
-# On the browser's own loopback: from an unencrypted website elsewhere, Chromium
+# On the browser's own loopback, opened by the setting: from an unencrypted website elsewhere, Chromium
 # keeps a download only after the owner confirms it on the screen.
 SITE="http://127.0.0.1:8080"
+docker rm -f "$NAME" >/dev/null
+docker run -d --name "$NAME" --network "$NET" --init \
+  --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp \
+  --shm-size 256m --memory 1g --pids-limit 512 \
+  -e PRIVATE_ADDRESSES=127.0.0.1 \
+  -v "$VOL:/data" "$IMAGE" >/dev/null
+wait_healthy
 docker run -d -i --name "$NAME-site" --network "container:$NAME" --entrypoint node "$IMAGE" \
   -e "$(cat "$HERE/files-fixture.mjs")" --input-type=module >/dev/null
 sign_ins() { docker exec "$NAME" node /opt/palaia-browser/healthcheck.mjs | sed -n 's/.*"sign_in":\(\[.*\]\)}$/\1/p'; }
