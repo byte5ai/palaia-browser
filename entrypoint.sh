@@ -26,6 +26,10 @@ readonly CDP_PORT=9222
 readonly CHROMIUM=/usr/local/bin/palaia-chromium
 readonly PROFILE_DIR=/data/profile
 readonly OUTPUT_DIR=/tmp/playwright-output
+# Files taken out of and into the browser (files.cjs reads the same paths).
+# Downloads are kept across restarts, files for upload forms are not.
+readonly FILES_DIR=/data/files
+readonly DOWNLOADS_DIR=${FILES_DIR}/downloads
 # Chromium reads its managed policies from
 # /etc/opt/chrome_for_testing/policies/managed, which the image links here
 # because the root filesystem is read-only.
@@ -202,9 +206,18 @@ else
   log "site access: every website"
   log "route: direct"
 fi
+# Every download, the owner's and the AI apps' alike, goes to one folder
+# without asking, where browser_downloads finds it.
+printf '{"DownloadDirectory": "%s", "PromptForDownloadLocation": false}\n' "$DOWNLOADS_DIR" \
+  > "$POLICY_DIR/palaia-downloads.json" || { log "cannot write the downloads policy"; exit 1; }
+chmod 0444 "$POLICY_DIR/palaia-downloads.json"
 chmod 0555 "$POLICY_DIR"
 
+# Left over from before: files brought in for uploads, unfinished downloads.
+rm -rf "$FILES_DIR/uploads"
+rm -f "$DOWNLOADS_DIR"/*.crdownload
 mkdir -p "$HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$OUTPUT_DIR" "$PROFILE_DIR" \
+  "$DOWNLOADS_DIR" "$FILES_DIR/uploads" \
   || { log "cannot create runtime directories (is /tmp writable and /data mounted?)"; exit 1; }
 install -d -m 0700 "$XDG_RUNTIME_DIR"
 rm -f "$ROUTE_STATE_FILE"
@@ -429,7 +442,9 @@ exec 3<>"$STDIN_FIFO"
 
 log "starting Playwright MCP on :${MCP_PORT}"
 # mcp-server.cjs is Playwright MCP's own command line without the tool that
-# runs arbitrary code in this process (see that file).
+# runs arbitrary code in this process (see that file). Uploads may take files
+# from its working directory and the output directory only.
+cd "$FILES_DIR" || { log "cannot open $FILES_DIR"; stop_all 1; }
 node /opt/palaia-browser/mcp-server.cjs \
   --port "$MCP_PORT" \
   --host 0.0.0.0 \
@@ -439,6 +454,7 @@ node /opt/palaia-browser/mcp-server.cjs \
   --shared-browser-context \
   <&3 &
 PIDS[mcp]=$!
+cd /tmp || stop_all 1
 
 # Block until any piece exits (or a signal arrives, which runs the trap).
 while true; do
