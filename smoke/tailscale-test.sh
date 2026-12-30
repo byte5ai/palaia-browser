@@ -189,8 +189,8 @@ echo "DNS observer: no lookup of the site's name from the browser"
 direct=$(docker logs "$RUN_ID-decoy" 2>&1 | grep '^DIRECT' || true)
 [[ -z "$direct" ]] || fail "requests left the browser directly: $direct"
 echo "decoy: no direct connection"
-docker logs "$NAME" 2>&1 | grep -qF "$KEY" && fail "the auth key is in the add-on's log"
-health | grep -qF "$KEY" && fail "the auth key is in the health check output"
+grep -qF "$KEY" <<<"$(docker logs "$NAME" 2>&1)" && fail "the auth key is in the add-on's log"
+grep -qF "$KEY" <<<"$(health)" && fail "the auth key is in the health check output"
 echo "auth key: not in the log or the health check"
 t0=$(date +%s%N)
 docker stop -t 10 "$NAME" >/dev/null
