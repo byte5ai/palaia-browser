@@ -96,11 +96,14 @@ function inspect() {
   const passwords = fields.filter((el) => el.type === 'password');
   const isField = (el) => el.type === 'password' || purpose(el).some((p) => ['username', 'current-password', 'webauthn'].includes(p));
   const credentials = fields.filter(isField);
+  // How much text the page has besides the form with the credentials.
+  const form = credentials[0]?.closest('form');
+  const besides = document.body.innerText.length - (form?.innerText.length || 0);
   return {
     status: performance.getEntriesByType('navigation')[0]?.responseStatus || 0,
     fresh: passwords.length > 1 || fields.some((el) => purpose(el).includes('new-password')),
     field: credentials.length > 0,
-    only: credentials.some((el) => !el.closest('header, nav, aside, footer')) && document.body.innerText.length < 1500,
+    only: credentials.some((el) => !el.closest('header, nav, aside, footer')) && besides < 300,
   };
 }
 

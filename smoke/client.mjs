@@ -114,24 +114,26 @@ async function files(site) {
   expect(denied.includes('File access denied'), `an upload from the profile refused: ${denied}`);
   console.log('uploads: a file brought in and a downloaded one arrive; the profile is refused');
 
-  await tool('browser_file_add', { name: 'invoice 4711.pdf', content: 'another file' });
-  const which = await refusal('browser_file_upload', { paths: ['invoice 4711.pdf'] });
-  expect(which.includes('Two files are named'), `a question back about a name two files have: ${which}`);
+  // Two AI apps may bring in files of the same name at the same time.
+  const add = async (args) => {
+    const [, id, file] = /id (\w+)\) is ready[^]*paths \["([^"]+)"\]/.exec(await tool('browser_file_add', { name: 'same.txt', ...args }));
+    return { id, file };
+  };
+  const a = await add({ content: 'A1' });
+  const b = await add({ content: 'B1' });
+  await add({ content: 'A2', append_to: a.id });
+  expect((await upload(a.file)).includes('GOT same.txt A1A2'), 'the first file whole');
+  expect(/GOT same\.txt B1(?!A)/.test(await upload(b.file)), 'the second file untouched');
   const part = Buffer.alloc(3_000_000, 'x').toString('base64');
-  await tool('browser_file_add', { name: 'large.bin', content: part, encoding: 'base64' });
-  const large = await tool('browser_file_add', { name: 'large.bin', content: part, encoding: 'base64', append: true });
-  expect(large.includes('large.bin (5.7 MB) is ready'), `both parts of a large file: ${large}`);
-  console.log('uploads: a name two files have is refused; a large file comes in parts');
+  const { id } = await add({ name: 'large.bin', content: part, encoding: 'base64' });
+  const large = await tool('browser_file_add', { name: 'large.bin', content: part, encoding: 'base64', append_to: id });
+  expect(large.includes('large.bin (5.7 MB, id '), `both parts of a large file: ${large}`);
+  console.log('uploads: files of the same name stay apart; a large file comes in parts');
 
-  const once = await tool('browser_navigate', { url: `${site}/once.pdf` });
-  expect(once.includes('could not be saved') && !once.includes('Downloaded "'), `no PDF from a page: ${once.slice(0, 600)}`);
-  const hang = await tool('browser_navigate', { url: `${site}/hang.pdf` });
-  expect(hang.includes('did not load again within'), `an answer although the PDF does not load again: ${hang.slice(0, 600)}`);
-  console.log('PDF in the viewer: a link that works once and one that hangs are reported');
-
+  expect((await tool('browser_navigate', { url: `${site}/export` })).includes('Downloaded "inline (1).pdf"'), 'the download behind a redirect');
   await tool('browser_navigate', { url: `${site}/upload` });
   await tool('browser_evaluate', {
-    function: `() => { setTimeout(() => { const f = document.createElement('iframe'); f.src = '/invoice'; document.body.append(f); }, 1500); }`,
+    function: `() => { setTimeout(() => { const f = document.createElement('a'); f.href = '/inline.pdf'; f.download = 'beside.pdf'; f.click(); }, 1500); }`,
   });
   const empty = await refusal('browser_navigate', { url: `${site}/empty` });
   expect(empty.includes('ERR_ABORTED'), `the failed address, not the download beside it: ${empty}`);
@@ -200,18 +202,12 @@ async function signedin() {
   expect(out.includes('YOUR ORDERS') && !out.includes('### Sign-in needed'), `the page behind the sign-in, without a note: ${out.slice(0, 600)}`);
   console.log('sign-in: no note once signed in');
 
+  await tool('browser_evaluate', { function: `() => fetch('/orders?token=palaia-token')` });
   const requests = await tool('browser_network_requests', { static: true, all: true });
-  const post = /^(\d+)\. \[POST\]/m.exec(requests)?.[1];
-  expect(post, `the sign-in among the requests: ${requests}`);
-  for (const [, index] of requests.matchAll(/^(\d+)\. \[/gm)) {
-    for (const part of [undefined, 'request-headers', 'request-body', 'response-headers']) {
-      const text = await tool('browser_network_request', { index: Number(index), part });
-      expect(!/palaia-password|session=1/.test(text), `no credentials in request ${index}: ${text}`);
-    }
-  }
-  const body = await tool('browser_network_request', { index: Number(post), part: 'request-body' });
-  expect(body.includes('withheld'), `the sign-in's content withheld: ${body}`);
-  console.log('browser_network_request: neither the password nor the session cookie');
+  expect(requests.includes('/orders?(parameters withheld)') && !requests.includes('palaia-token'), `the requests without parameters: ${requests}`);
+  const probe = await tool('browser_network_requests', { static: true, all: true, filter: 'palaia-token' });
+  expect(!probe.includes('/orders'), `the filter not to match what is withheld: ${probe}`);
+  console.log('browser_network_requests: addresses without their parameters');
 }
 
 async function main() {
@@ -230,7 +226,9 @@ async function main() {
     // It runs arbitrary code in the MCP server's process; mcp-server.cjs
     // withholds it.
     expect(!tools.some((t) => t.name === 'browser_run_code_unsafe'), 'no browser_run_code_unsafe tool');
-    console.log('tools/list: browser_run_code_unsafe withheld');
+    // It returns the owner's password from the sign-in request.
+    expect(!tools.some((t) => t.name === 'browser_network_request'), 'no browser_network_request tool');
+    console.log('tools/list: browser_run_code_unsafe and browser_network_request withheld');
   }
 
   const own = { files, roots, kept, signin, signedin }[command];

@@ -12,6 +12,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomBytes } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { z } = require('playwright-core/lib/utilsBundle');
 
@@ -33,8 +34,6 @@ const MAX_UPLOAD = 20 * MB;
 const MAX_PART = 3_000_000;
 // The oldest files brought in go when they take more than this.
 const MAX_UPLOADS = 100 * MB;
-// How long the PDF a tab shows may take to load again.
-const PDF_MS = 20_000;
 // How long an answer waits for a download that is still running.
 const FINISH_MS = 10_000;
 
@@ -53,6 +52,18 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function size(bytes) {
   if (bytes < 1024) return `${bytes} bytes`;
   return bytes < MB ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / MB).toFixed(1)} MB`;
+}
+
+/** The files brought in, newest first. Each has a folder of its own. */
+function broughtIn() {
+  let ids = [];
+  try {
+    ids = fs.readdirSync(UPLOADS);
+  } catch {
+    return [];
+  }
+  return ids.flatMap((id) => entries(path.join(UPLOADS, id)).map((file) => ({ ...file, folder: id })))
+    .sort((a, b) => b.mtime - a.mtime);
 }
 
 /** The regular files in `dir`, newest first; Chromium's unfinished ones too. */
@@ -131,109 +142,42 @@ async function news(context, { startMs = 0 } = {}) {
   return lines;
 }
 
-/** A name for a new file in the downloads folder that no other file has. */
-function freeName(wanted) {
-  const { name, ext } = path.parse(wanted.replace(/[/\\\x00-\x1f\x7f]/g, '_').replace(/^\.+/, '').slice(-150) || 'document.pdf');
-  for (let i = 0; ; i++) {
-    const free = `${name}${i ? ` (${i})` : ''}${ext}`;
-    if (!fs.existsSync(path.join(DOWNLOADS, free))) return free;
-  }
-}
+const withoutFragment = (url) => url.split('#')[0];
 
 /**
- * Chromium shows a PDF in its viewer, whose content no snapshot holds. Saves
- * the PDF the tab shows as well, once. It is loaded again by the browser
- * itself, so with the owner's sign-in and through the same route.
- */
-const saved = new WeakMap();
-/** Whether the file is a PDF; the format allows a little before its mark. */
-function isPdf(file) {
-  const head = Buffer.alloc(1024);
-  const from = fs.openSync(file, 'r');
-  try {
-    return head.subarray(0, fs.readSync(from, head, 0, head.length, 0)).includes('%PDF-');
-  } finally {
-    fs.closeSync(from);
-  }
-}
-
-async function savePdf(tab) {
-  if (!tab || tab.modalStates().length) return;
-  const url = tab.page.url();
-  if (saved.get(tab) === url) return;
-  saved.delete(tab);
-  const type = await Promise.race([tab.page.evaluate(() => document.contentType).catch(() => ''), sleep(2000)]);
-  if (type !== 'application/pdf') return;
-  saved.set(tab, url);
-  let cdp;
-  let out;
-  let temporary;
-  let timer;
-  const expired = new Promise((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(`it did not load again within ${PDF_MS / 1000} seconds`)), PDF_MS);
-  });
-  expired.catch(() => {});
-  const send = (method, params) => Promise.race([cdp.send(method, params), expired]);
-  try {
-    cdp = await tab.page.context().newCDPSession(tab.page);
-    const { frameTree } = await send('Page.getFrameTree');
-    const { resource } = await send('Network.loadNetworkResource', {
-      frameId: frameTree.frame.id, url, options: { disableCache: false, includeCredentials: true },
-    });
-    if (!resource.success) throw new Error(resource.netErrorName || `HTTP ${resource.httpStatusCode}`);
-    temporary = path.join(DOWNLOADS, `.viewed-${process.pid}-${Date.now()}`);
-    out = fs.openSync(temporary, 'wx', 0o600);
-    let total = 0;
-    for (let eof = false; !eof; ) {
-      const part = await send('IO.read', { handle: resource.stream, size: MB });
-      const data = Buffer.from(part.data, part.base64Encoded ? 'base64' : 'utf8');
-      total += data.length;
-      if (total > 50 * MB) throw new Error('larger than 50 MB');
-      fs.writeSync(out, data);
-      eof = part.eof;
-    }
-    // A link that works once answers the second time with something else.
-    if (!isPdf(temporary)) throw new Error('the website did not send the PDF a second time');
-    let name = '';
-    try {
-      name = decodeURIComponent(new URL(url).pathname.split('/').pop());
-    } catch {
-      // Not decodable: the fallback name.
-    }
-    if (!name) name = 'document';
-    fs.renameSync(temporary, path.join(DOWNLOADS, freeName(/\.pdf$/i.test(name) ? name : `${name}.pdf`)));
-  } catch (error) {
-    if (temporary) fs.rmSync(temporary, { force: true });
-    return `- This page is a PDF, which could not be saved to be read: ${error.message}`;
-  } finally {
-    clearTimeout(timer);
-    if (out !== undefined) fs.closeSync(out);
-    // Ends what is still loading. Not waited for: it may be what hangs.
-    void cdp?.detach().catch(() => {});
-  }
-}
-
-/**
- * Tells whether the tab's own navigation became a download. Chromium reports it
- * for the frame, so a download running elsewhere is not mistaken for it.
+ * Tells whether the address the tab was sent to became a download. Chromium
+ * names the address each download came from; it has to be one this navigation
+ * went through, so another download is not mistaken for it.
  */
 async function watchNavigation(tab) {
-  let began = false;
+  const visited = new Set();
+  const downloaded = new Set();
+  const { page } = tab;
+  const onRequest = (request) => {
+    if (request.isNavigationRequest()) visited.add(withoutFragment(request.url()));
+  };
   let cdp;
   const start = async () => {
-    cdp = await tab.page.context().newCDPSession(tab.page);
+    cdp = await page.context().newCDPSession(page);
     const { frameTree } = await cdp.send('Page.getFrameTree');
-    cdp.on('Page.downloadWillBegin', ({ frameId }) => { began ||= frameId === frameTree.frame.id; });
+    cdp.on('Page.downloadWillBegin', ({ frameId, url }) => {
+      if (frameId === frameTree.frame.id) downloaded.add(withoutFragment(url));
+    });
     await cdp.send('Page.enable');
   };
+  page.on('request', onRequest);
   // Opening the page matters more than this, so it neither fails nor waits long.
   if (!tab.modalStates().length) await Promise.race([start().catch(() => {}), sleep(2000)]);
+  const matches = () => [...downloaded].some((url) => visited.has(url));
   return {
     async downloaded() {
-      for (let i = 0; i < 20 && !began; i++) await sleep(50);
-      return began;
+      for (let i = 0; i < 20 && !matches(); i++) await sleep(50);
+      return matches();
     },
-    stop: () => void cdp?.detach().catch(() => {}),
+    stop() {
+      page.off('request', onRequest);
+      void cdp?.detach().catch(() => {});
+    },
   };
 }
 
@@ -328,12 +272,12 @@ const tools = [
   tool('browser_file_add', 'Bring in a file to upload', 'action',
     'Bring a file into the browser, to be chosen in a website\'s upload form. Returns the path that ' +
       'browser_file_upload and browser_drop take. Downloaded files need no such step: pass their name there. ' +
-      `One call takes up to ${MAX_PART / 1e6} MB; bring in a larger file, up to ${MAX_UPLOAD / MB} MB, in parts with append.`,
+      `One call takes up to ${MAX_PART / 1e6} MB; bring in a larger file, up to ${MAX_UPLOAD / MB} MB, in parts with append_to.`,
     {
       name: z.string().describe('The file name the website sees, such as letter.pdf.'),
       content: z.string().describe('The file\'s content.'),
       encoding: z.enum(['text', 'base64']).default('text').describe('How content is given: as text, or base64 for any other file.'),
-      append: z.boolean().optional().describe('Add the content to the end of the file brought in before under this name. Encode each part on its own.'),
+      append_to: z.string().optional().describe('For the second and later parts of a large file: the id from the answer to its first part. Encode each part on its own.'),
     },
     async (_context, params, response) => {
       const { name } = params;
@@ -342,47 +286,38 @@ const tools = [
       }
       if (params.encoding === 'base64' && !/^[A-Za-z0-9+/\s]*={0,2}\s*$/.test(params.content)) throw new Error('The content is not valid base64.');
       const data = Buffer.from(params.content, params.encoding === 'base64' ? 'base64' : 'utf8');
-      const present = entries(UPLOADS);
-      const begun = params.append ? present.find((file) => file.name === name) : undefined;
-      if (params.append && !begun) throw new Error(`No file named "${name}" was brought in before. Send its first part without append.`);
+      if (data.length > MAX_PART) throw new Error(`This part is ${size(data.length)}; one call takes up to ${MAX_PART / 1e6} MB. Send the file in parts with append_to.`);
+      // A folder for each file: two AI apps may bring in files of the same name.
+      const present = broughtIn();
+      const begun = params.append_to ? present.find((file) => file.folder === params.append_to && file.name === name) : undefined;
+      if (params.append_to && !begun) throw new Error(`No file named "${name}" with this id is there. Start again with its first part, without append_to.`);
       const whole = data.length + (begun?.size || 0);
       if (whole > MAX_UPLOAD) throw new Error(`The file is ${size(whole)}; at most ${size(MAX_UPLOAD)} can be brought in.`);
       let total = whole;
       for (const file of present) {
-        if (file.name === name) continue;
+        if (file === begun) continue;
         total += file.size;
-        if (total > MAX_UPLOADS) fs.rmSync(path.join(UPLOADS, file.name), { force: true });
+        if (total > MAX_UPLOADS) fs.rmSync(path.join(UPLOADS, file.folder), { recursive: true, force: true });
       }
-      const target = path.join(UPLOADS, name);
+      const id = begun?.folder || randomBytes(8).toString('hex');
+      const target = path.join(UPLOADS, id, name);
       if (begun) {
         fs.appendFileSync(target, data);
       } else {
-        fs.rmSync(target, { force: true });
+        fs.mkdirSync(path.dirname(target), { mode: 0o700 });
         fs.writeFileSync(target, data, { flag: 'wx', mode: 0o600 });
       }
-      response.addTextResult(`${name} (${size(whole)}) is ready. Open the website's file chooser, then call browser_file_upload with paths [${JSON.stringify(target)}].`);
+      response.addTextResult(`${name} (${size(whole)}, id ${id}) is ready. Open the website's file chooser, then call browser_file_upload with paths [${JSON.stringify(target)}].`);
     }),
 ];
 
-/**
- * A bare name in an upload means a downloaded file or one brought in. If both
- * exist, the AI app has to say which: a wrong guess sends the wrong file.
- */
+/** A bare name in an upload means a downloaded file; one brought in has a path. */
 function uploadPaths(paths) {
-  return paths.map((given) => {
-    if (path.basename(given) !== given) return given;
-    const found = [DOWNLOADS, UPLOADS]
-      .filter((dir) => entries(dir).some((file) => file.name === given && !isPartial(given)))
-      .map((dir) => path.join(dir, given));
-    if (found.length > 1) {
-      throw new Error(`Two files are named "${given}". Pass the path of the one to upload: ${found[0]} was downloaded, ${found[1]} was brought in.`);
-    }
-    return found[0] || given;
-  });
+  return paths.map((given) => (finished().some((file) => file.name === given) ? path.join(DOWNLOADS, given) : given));
 }
 
 // The owner downloads on the screen without any tool call.
 prune();
 setInterval(prune, 60_000).unref();
 
-module.exports = { tools, before, news, savePdf, uploadPaths, watchNavigation };
+module.exports = { tools, before, news, uploadPaths, watchNavigation };

@@ -207,8 +207,9 @@ else
   log "route: direct"
 fi
 # Every download, the owner's and the AI apps' alike, goes to one folder
-# without asking, where browser_downloads finds it.
-printf '{"DownloadDirectory": "%s", "PromptForDownloadLocation": false}\n' "$DOWNLOADS_DIR" \
+# without asking, where browser_downloads finds it. PDFs are downloaded too: no
+# tool can read what Chromium's viewer shows.
+printf '{"DownloadDirectory": "%s", "PromptForDownloadLocation": false, "AlwaysOpenPdfExternally": true}\n' "$DOWNLOADS_DIR" \
   > "$POLICY_DIR/palaia-downloads.json" || { log "cannot write the downloads policy"; exit 1; }
 chmod 0444 "$POLICY_DIR/palaia-downloads.json"
 chmod 0555 "$POLICY_DIR"

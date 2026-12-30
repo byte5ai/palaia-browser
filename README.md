@@ -222,7 +222,7 @@ an auth key before the first sign-in.
 ## Tools
 
 The add-on offers Playwright MCP's core tools; the optional `vision`, `pdf`
-and `devtools` sets are not switched on. One core tool is withheld:
+and `devtools` sets are not switched on. Two core tools are withheld:
 `browser_run_code_unsafe` runs arbitrary JavaScript in the Playwright MCP
 process (its own description calls it "RCE-equivalent"). No flag or config
 file switches it off, so `mcp-server.cjs` removes it from the list Playwright
@@ -232,6 +232,12 @@ that a web page talked into calling it could otherwise read and send
 anything the process can reach and rewrite the site-access policy.
 `browser_evaluate`, which runs JavaScript inside the page and so under the
 browser's own rules, stays.
+
+`browser_network_request` returns what a request sent and got. The owner signs
+in on the same screen, so that would hand their password, cookies or tokens to
+an AI app. `browser_network_requests`, the list of requests, stays, with
+addresses that end before their parameters. What an open page itself holds can
+still be read by an AI app, as with any page.
 
 Every answer to an action (`browser_navigate`, `browser_click` and so on)
 holds the page's snapshot itself, so no `browser_snapshot` call has to
@@ -251,19 +257,17 @@ app or the owner on the screen started it (managed policy
 | `browser_downloads` | Lists the files as JSON: `{"files":[{"name","size","type","downloaded_at"}],"unfinished":0}`, newest first |
 | `browser_download_read` | The text of a PDF (with `pdftotext`) or text file, up to 50,000 characters per answer (`offset` goes on), or an image. With `as_file`, the unchanged file as an embedded resource, up to 20 MB |
 | `browser_download_delete` | Deletes one file |
-| `browser_file_add` | Brings in a file for an upload form, as text or base64, and returns the path for `browser_file_upload` and `browser_drop`. Up to 3 MB per call; a larger file, up to 20 MB, comes in parts with `append` |
+| `browser_file_add` | Brings in a file for an upload form, as text or base64, and returns the path for `browser_file_upload` and `browser_drop`. Up to 3 MB per call; a larger file, up to 20 MB, comes in parts with `append_to` |
 
 - The answer to the action that started a download names the file and its
   size, under "Downloads". It waits up to 10 seconds for a download to finish.
   A download that takes longer to start is named in the next answer.
 - An address that is a file is no error any more: it is downloaded, and the
-  page before it stays open. A PDF opens in Chromium's viewer, for the owner,
-  and is also saved, because no snapshot holds the viewer's content. For that
-  the browser loads it a second time. If that takes more than 20 seconds or
-  the website then sends something else, as with a link that works once, the
-  answer says that the PDF could not be saved.
+  page before it stays open. PDFs are downloaded as well instead of being
+  shown on the screen (policy `AlwaysOpenPdfExternally`), because no tool can
+  read what Chromium's viewer shows.
 - `browser_file_upload` and `browser_drop` also take a downloaded file by its
-  plain name; if a file brought in has the same name, they ask for the path.
+  plain name, and one brought in by the path `browser_file_add` returned.
   Otherwise they reach only files in `/data/files` and Playwright's output
   folder, not the profile, whatever workspace the AI app names
   (`--ignore-roots`).
@@ -301,11 +305,6 @@ palaia can tell the owner. A site leaves the list when the page that was asked
 for opens, when the tab moves from the sign-in page to another page of the
 site (also when the owner signs in on the screen), after 24 hours, and at a
 restart.
-
-The owner's password stays out of the AI app's reach once it is sent:
-`browser_network_request` withholds what a request sent and the headers that
-carry credentials (cookies, `Authorization`, tokens). What an open page itself
-holds can still be read by an AI app, as with any page.
 
 palaia itself marks every result of this add-on as untrusted content
 written by third parties, because it declares the `network` permission
@@ -404,7 +403,7 @@ To move to a newer Playwright MCP, change the version in `package.json`, run
 `npm install --package-lock-only` in this directory, check the CLI flags above
 against that release's README, check that `mcp-server.cjs` still mirrors
 that release's `cli.js`, and rebuild. The smoke test fails if the withheld
-tool comes back.
+tools come back.
 
 ## Smoke test
 
@@ -429,11 +428,10 @@ the same network (using the image's own node as the client):
    a PDF's address must be named in the answers, the PDF's text and the file
    itself readable, a file brought in and a downloaded one arrive in an upload
    form, and no file outside the two folders be reachable, even if the AI app
-   names the profile as its workspace; a PDF that does not load again must not
-   block the answer; a redirect to a sign-in page and an HTTP 401 must be
+   names the profile as its workspace; a redirect to a sign-in page and an HTTP 401 must be
    named in the answer and the health check, a login box on an open page not,
-   and the note must go after the sign-in, whose password and session cookie
-   no network tool may return;
+   and the note must go after the sign-in; the list of requests must not show
+   an address's parameters;
 5. sets a cookie and a local storage value, restarts the container while the
    browser is open, and reads both back; the downloads must still be there;
    then sets another cookie, saves the cookies as a stop does, kills the

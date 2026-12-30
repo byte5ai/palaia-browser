@@ -11,12 +11,11 @@
 //   /denied        HTTP 401 with a plain page
 //   /members       a redirect to /access, a sign-in page whose address does not
 //                  say so
-//   /once.pdf      the PDF the first time, then a page
-//   /hang.pdf      the PDF the first time, then no answer
 //   /empty         HTTP 204 after 3 seconds, so the page before it stays
+//   /export        a redirect to /inline.pdf
 //   /alert         a page that opens a dialog
 // One port higher, the front page leads on: at 127.0.0.1 to /access, at
-// localhost to /home, a start page with a sign-in box in its header.
+// localhost to /home, a start page with a sign-in box.
 import http from 'node:http';
 
 const stream = 'BT /F1 24 Tf 40 100 Td (Invoice 4711 total 99 EUR) Tj ET';
@@ -37,13 +36,13 @@ const xref = pdf.length;
 pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.map((at) => `${String(at).padStart(10, '0')} 00000 n \n`).join('')}` +
   `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
 
+const offers = '<p>Our offers for the new year, for the whole family</p>'.repeat(10);
 const login = '<form method="post" action="/login"><input name="u" autocomplete="username"><input name="p" type="password"><button>Go</button></form>';
 const page = (res, title, body, status = 200, headers = {}) => {
   res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...headers });
   res.end(`<!DOCTYPE html><title>${title}</title>${body}`);
 };
 
-const seen = new Set();
 const sendPdf = (res, headers = {}) => {
   res.writeHead(200, { 'content-type': 'application/pdf', ...headers });
   res.end(pdf);
@@ -54,18 +53,12 @@ const site = (req, res) => {
   if (pathname === '/invoice' || pathname === '/inline.pdf') {
     return sendPdf(res, pathname === '/invoice' ? { 'content-disposition': 'attachment; filename="invoice 4711.pdf"' } : {});
   }
-  if (pathname === '/once.pdf' || pathname === '/hang.pdf') {
-    if (!seen.has(pathname)) {
-      seen.add(pathname);
-      return sendPdf(res, { 'cache-control': 'no-store' });
-    }
-    return pathname === '/once.pdf' ? page(res, 'gone', '<p>This link was used.</p>') : undefined;
-  }
   if (pathname === '/empty') return setTimeout(() => res.writeHead(204).end(), 3000);
+  if (pathname === '/export') return page(res, '', '', 302, { location: '/inline.pdf' });
   if (pathname === '/alert') return page(res, 'alert', '<script>alert("palaia-dialog")</script><p>after</p>');
   if (pathname === '/members') return page(res, '', '', 302, { location: '/access' });
   if (pathname === '/access') return page(res, 'welcome', login);
-  if (pathname === '/home') return page(res, 'home', `<header>${login}</header><p>Our offers</p>`);
+  if (pathname === '/home') return page(res, 'home', `<div>${login}</div>${offers}`);
   if (pathname === '/upload' && req.method === 'GET') {
     return page(res, 'upload', '<form method="post" enctype="multipart/form-data"><input type="file" name="f"><button>Send</button></form>');
   }
