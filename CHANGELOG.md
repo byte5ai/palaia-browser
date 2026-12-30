@@ -12,6 +12,9 @@ All notable changes to the palaia browser add-on. Versions follow
 - When a website asks for a sign-in, the answer says so and the health check
   reports the site
   ([#2](https://github.com/byte5ai/palaia-browser/issues/2)).
+- A sign-in from just before a restart or an update is no longer lost if
+  Chromium did not write it in time
+  ([#21](https://github.com/byte5ai/palaia-browser/issues/21)).
 - Uploads can no longer take files from all of `/tmp`, only from the folders
   for files.
 

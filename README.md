@@ -359,11 +359,16 @@ Playwright MCP in that order and waits for each to be ready.
 - On `SIGTERM` (`docker stop`) it stops Playwright MCP first, then Chromium,
   which writes the profile to disk on `SIGTERM`, then the rest, and exits 0,
   well inside Docker's 10-second stop timeout.
+- Right before it stops Chromium, `cookies.cjs` saves the cookies to
+  `/data/cookies-at-stop.json`, readable for the add-on's user only. The next
+  start deletes the file and puts back what the profile lacks, so a sign-in
+  from just before a restart is not lost if Chromium did not write it. The log
+  then says how many cookies that were.
 - If the owner closes Chromium's last window on the screen, Chromium exits
   and the add-on restarts with a fresh window, profile intact.
 - A Chromium profile lock left behind by a killed or replaced container is
   removed at start; only this container ever uses the profile.
-- After a hard kill (`SIGKILL`, out of memory) Chromium may lose cookie
+- After a hard kill without a stop (`SIGKILL`, out of memory) Chromium may lose cookie
   changes from its last 30 seconds or so; local storage and everything older
   are kept.
 
@@ -416,6 +421,8 @@ the same network (using the image's own node as the client):
    sign-in;
 5. sets a cookie and a local storage value, restarts the container while the
    browser is open, and reads both back; the downloads must still be there;
+   then sets another cookie, saves the cookies as a stop does, kills the
+   container so that Chromium writes nothing, and reads that cookie back;
 6. checks that `docker stop` takes less than 10 seconds and exits 0;
 7. starts it again with site access `listed` and only `example.com`:
    a request from that page to `https://example.org` must fail while one to

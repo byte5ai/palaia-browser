@@ -128,6 +128,18 @@ wait_healthy
 client "$MCP_URL" get "$probe" < "$HERE/client.mjs" || fail "profile did not survive the restart"
 client "$MCP_URL" kept < "$HERE/client.mjs" || fail "downloads did not survive the restart"
 
+docker exec "$NAME" test ! -e /data/cookies-at-stop.json || fail "the cookies saved at the stop were left behind"
+
+echo "== cookies survive a stop at which Chromium writes nothing"
+probe="smoke$RANDOM"
+client "$MCP_URL" set "$probe" < "$HERE/client.mjs" || fail "set state"
+docker exec "$NAME" node /opt/palaia-browser/cookies.cjs save || fail "save the cookies"
+docker kill -s KILL "$NAME" >/dev/null
+docker start "$NAME" >/dev/null
+wait_healthy
+docker logs "$NAME" 2>&1 | grep 'cookies:' || true
+client "$MCP_URL" cookie "$probe" < "$HERE/client.mjs" || fail "the cookie was lost"
+
 echo "== docker stop"
 client "$MCP_URL" set "$probe" < "$HERE/client.mjs" >/dev/null || fail "reopen browser"
 t0=$(ms)

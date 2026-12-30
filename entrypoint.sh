@@ -251,8 +251,10 @@ stop_all() {
     done
     kill -KILL "${PIDS[mcp]}" 2>/dev/null
   fi
-  # Then Chromium: on SIGTERM it writes the profile out and exits.
+  # Then Chromium: on SIGTERM it writes the profile out and exits. The cookies
+  # are saved beside it first, in case it does not write them all (cookies.cjs).
   if [[ -n "${PIDS[chromium]:-}" ]] && kill -0 "${PIDS[chromium]}" 2>/dev/null; then
+    node /opt/palaia-browser/cookies.cjs save
     kill -TERM "${PIDS[chromium]}" 2>/dev/null
     for _ in $(seq 1 100); do
       kill -0 "${PIDS[chromium]}" 2>/dev/null || break
@@ -260,7 +262,7 @@ stop_all() {
     done
     kill -KILL "${PIDS[chromium]}" 2>/dev/null
   fi
-  # Anything but 0 means Chromium may not have written the profile out (#21).
+  # Anything but 0 means Chromium may not have written the profile out.
   if [[ -n "${PIDS[chromium]:-}" ]]; then
     wait "${PIDS[chromium]}" 2>/dev/null
     log "Chromium exited (status $?)"
@@ -435,6 +437,9 @@ log "starting Chromium (DevTools on 127.0.0.1:${CDP_PORT})"
   about:blank &
 PIDS[chromium]=$!
 wait_for "Chromium's DevTools port" 30 port_listening "$CDP_PORT"
+# Before any AI app can use it. A failure is logged and costs no more than
+# what Chromium itself lost.
+node /opt/palaia-browser/cookies.cjs restore
 
 # Playwright MCP shuts itself down when its stdin closes. A background job
 # here would get /dev/null (closed at once), so it reads from a FIFO this
