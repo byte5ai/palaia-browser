@@ -260,6 +260,11 @@ stop_all() {
     done
     kill -KILL "${PIDS[chromium]}" 2>/dev/null
   fi
+  # Anything but 0 means Chromium may not have written the profile out (#21).
+  if [[ -n "${PIDS[chromium]:-}" ]]; then
+    wait "${PIDS[chromium]}" 2>/dev/null
+    log "Chromium exited (status $?)"
+  fi
   [[ -n "$TAILSCALE_SETUP_PID" ]] && kill -TERM "$TAILSCALE_SETUP_PID" 2>/dev/null
   for name in websockify x11vnc xvfb route tailscaled; do
     [[ -n "${PIDS[$name]:-}" ]] && kill -TERM "${PIDS[$name]}" 2>/dev/null
