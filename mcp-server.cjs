@@ -32,6 +32,12 @@
 //
 // 3. Files (files.cjs) and sign-ins (sign-in.cjs). Their tools join the list,
 // and their notes go into the answer as sections of their own.
+//
+// 4. Credentials in network requests. The owner signs in on the screen, and
+// Playwright MCP keeps the requests of every tab, so browser_network_request
+// would hand an AI app the password from the sign-in form and the session
+// cookies. What a request sent and the headers that carry credentials are
+// withheld from it.
 'use strict';
 
 const WITHHELD = 'browser_run_code_unsafe';
@@ -97,6 +103,38 @@ function answerInline(response) {
   adapted.add(proto);
 }
 
+const WITHHELD_VALUE = '(withheld: may hold credentials)';
+const CREDENTIAL_HEADER = /^(proxy-)?authorization$|cookie|token|secret|session|api-?key|csrf|xsrf/i;
+const withoutCredentials = (headers) => Object.fromEntries(
+  Object.entries(headers).map(([name, value]) => [name, CREDENTIAL_HEADER.test(name) ? WITHHELD_VALUE : value]),
+);
+function override(target, own) {
+  return new Proxy(target, {
+    get(object, key) {
+      if (Object.hasOwn(own, key)) return own[key];
+      const value = object[key];
+      return typeof value === 'function' ? value.bind(object) : value;
+    },
+  });
+}
+/** The context as the network tool sees it: its tab hands out guarded requests. */
+function guardRequests(context) {
+  const guard = (request) => request && override(request, {
+    headers: () => withoutCredentials(request.headers()),
+    postData: () => (request.postData() === null ? null : WITHHELD_VALUE),
+    existingResponse: () => {
+      const response = request.existingResponse();
+      return response && override(response, { headers: () => withoutCredentials(response.headers()) });
+    },
+  });
+  const guardTab = (tab) => tab && override(tab, { request: async (number) => guard(await tab.request(number)) });
+  return override(context, {
+    currentTab: () => guardTab(context.currentTab()),
+    currentTabOrDie: () => guardTab(context.currentTabOrDie()),
+    ensureTab: async () => guardTab(await context.ensureTab()),
+  });
+}
+
 // Tools after which the page may have changed or a download begun.
 const ACTS = new Set([
   'browser_navigate', 'browser_navigate_back', 'browser_click', 'browser_type', 'browser_fill_form',
@@ -114,18 +152,23 @@ for (const tool of list) {
     answerInline(response);
     files.before(context);
     if (TAKES_FILES.has(name) && params.paths) params = { ...params, paths: files.uploadPaths(params.paths) };
+    if (name === 'browser_network_request') context = guardRequests(context);
     if (!ACTS.has(name)) return handle(context, params, response, signal);
 
     const opens = name === 'browser_navigate';
     if (opens) signIn.navigating(context.currentTab());
+    const navigation = opens ? await files.watchNavigation(await context.ensureTab()) : undefined;
     let failure;
+    let isFile = false;
     try {
       await handle(context, params, response, signal);
     } catch (error) {
       failure = error;
+      // An address that is a file: Chromium downloads it and stays on its page.
+      isFile = opens && /Download is starting|net::ERR_ABORTED/.test(error.message) && await navigation.downloaded();
+    } finally {
+      navigation?.stop();
     }
-    // An address that is a file: Chromium downloads it and stays on its page.
-    const isFile = opens && /Download is starting|net::ERR_ABORTED/.test(failure?.message);
     if (failure && !isFile) throw failure;
     const unsaved = isFile ? undefined : await files.savePdf(context.currentTab());
     const downloads = await files.news(context, {
@@ -151,7 +194,6 @@ list.push(...files.tools.map((tool) => ({
     await tool.handle(context, params, response);
   },
 })));
-files.prune();
 
 const command = program.version('Version ' + packageJSON.version).name('Playwright MCP');
 tools.decorateMCPCommand(command, packageJSON.version);

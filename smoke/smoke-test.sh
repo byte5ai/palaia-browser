@@ -110,6 +110,7 @@ docker run -d -i --name "$NAME-site" --network "container:$NAME" --entrypoint no
 sign_ins() { docker exec "$NAME" node /opt/palaia-browser/healthcheck.mjs | sed -n 's/.*"sign_in":\(\[.*\]\)}$/\1/p'; }
 [[ "$(sign_ins)" == '[]' ]] || fail "the health check names a sign-in before any page: $(sign_ins)"
 client "$MCP_URL" files "$SITE" < "$HERE/client.mjs" || fail "files"
+client "$MCP_URL" roots "$SITE" < "$HERE/client.mjs" || fail "workspace named by the AI app"
 client "$MCP_URL" signin "$SITE" < "$HERE/client.mjs" || fail "sign-in needed"
 [[ "$(sign_ins)" == *"\"site\":\"127.0.0.1\""* ]] || fail "the health check does not name the site: $(sign_ins)"
 echo "health check: sign_in $(sign_ins)"

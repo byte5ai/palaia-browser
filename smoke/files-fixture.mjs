@@ -9,6 +9,14 @@
 //   /login         a user name and password form; it sets the session
 //   /expire        ends the session
 //   /denied        HTTP 401 with a plain page
+//   /members       a redirect to /access, a sign-in page whose address does not
+//                  say so
+//   /once.pdf      the PDF the first time, then a page
+//   /hang.pdf      the PDF the first time, then no answer
+//   /empty         HTTP 204 after 3 seconds, so the page before it stays
+//   /alert         a page that opens a dialog
+// One port higher, the front page leads on: at 127.0.0.1 to /access, at
+// localhost to /home, a start page with a sign-in box in its header.
 import http from 'node:http';
 
 const stream = 'BT /F1 24 Tf 40 100 Td (Invoice 4711 total 99 EUR) Tj ET';
@@ -35,16 +43,29 @@ const page = (res, title, body, status = 200, headers = {}) => {
   res.end(`<!DOCTYPE html><title>${title}</title>${body}`);
 };
 
-http.createServer((req, res) => {
+const seen = new Set();
+const sendPdf = (res, headers = {}) => {
+  res.writeHead(200, { 'content-type': 'application/pdf', ...headers });
+  res.end(pdf);
+};
+const site = (req, res) => {
   const { pathname } = new URL(req.url, 'http://x');
   if (pathname === '/') return page(res, 'shop', `${login}<a href="/invoice">Invoice</a>`);
   if (pathname === '/invoice' || pathname === '/inline.pdf') {
-    res.writeHead(200, {
-      'content-type': 'application/pdf',
-      ...(pathname === '/invoice' ? { 'content-disposition': 'attachment; filename="invoice 4711.pdf"' } : {}),
-    });
-    return res.end(pdf);
+    return sendPdf(res, pathname === '/invoice' ? { 'content-disposition': 'attachment; filename="invoice 4711.pdf"' } : {});
   }
+  if (pathname === '/once.pdf' || pathname === '/hang.pdf') {
+    if (!seen.has(pathname)) {
+      seen.add(pathname);
+      return sendPdf(res, { 'cache-control': 'no-store' });
+    }
+    return pathname === '/once.pdf' ? page(res, 'gone', '<p>This link was used.</p>') : undefined;
+  }
+  if (pathname === '/empty') return setTimeout(() => res.writeHead(204).end(), 3000);
+  if (pathname === '/alert') return page(res, 'alert', '<script>alert("palaia-dialog")</script><p>after</p>');
+  if (pathname === '/members') return page(res, '', '', 302, { location: '/access' });
+  if (pathname === '/access') return page(res, 'welcome', login);
+  if (pathname === '/home') return page(res, 'home', `<header>${login}</header><p>Our offers</p>`);
   if (pathname === '/upload' && req.method === 'GET') {
     return page(res, 'upload', '<form method="post" enctype="multipart/form-data"><input type="file" name="f"><button>Send</button></form>');
   }
@@ -68,4 +89,10 @@ http.createServer((req, res) => {
   if (pathname === '/expire') return page(res, 'expired', '<p>bye</p>', 200, { 'set-cookie': 'session=; path=/; max-age=0' });
   if (pathname === '/denied') return page(res, 'denied', '<p>no</p>', 401);
   return page(res, 'nothing', '', 404);
-}).listen(Number(process.env.PORT || 8080));
+};
+const port = Number(process.env.PORT || 8080);
+http.createServer(site).listen(port);
+http.createServer((req, res) => {
+  if (req.url !== '/') return site(req, res);
+  return page(res, '', '', 302, { location: req.headers.host.startsWith('localhost') ? '/home' : '/access' });
+}).listen(port + 1);

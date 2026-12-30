@@ -16,7 +16,11 @@ All notable changes to the palaia browser add-on. Versions follow
   Chromium did not write it in time
   ([#21](https://github.com/byte5ai/palaia-browser/issues/21)).
 - Uploads can no longer take files from all of `/tmp`, only from the folders
-  for files.
+  for files, and an AI app can no longer widen that to the browser's profile
+  by naming it as its workspace.
+- `browser_network_request` no longer returns what a request sent or the
+  headers that carry credentials, so an AI app cannot read a password the owner
+  typed on the screen from the sign-in request.
 - Moves to Playwright MCP 0.0.88 with a newer Chromium, and to a newer Node 22
   base image.
 

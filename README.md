@@ -251,20 +251,26 @@ app or the owner on the screen started it (managed policy
 | `browser_downloads` | Lists the files as JSON: `{"files":[{"name","size","type","downloaded_at"}],"unfinished":0}`, newest first |
 | `browser_download_read` | The text of a PDF (with `pdftotext`) or text file, up to 50,000 characters per answer (`offset` goes on), or an image. With `as_file`, the unchanged file as an embedded resource, up to 20 MB |
 | `browser_download_delete` | Deletes one file |
-| `browser_file_add` | Brings in a file for an upload form, as text or base64, up to 20 MB, and returns the path for `browser_file_upload` and `browser_drop` |
+| `browser_file_add` | Brings in a file for an upload form, as text or base64, and returns the path for `browser_file_upload` and `browser_drop`. Up to 3 MB per call; a larger file, up to 20 MB, comes in parts with `append` |
 
 - The answer to the action that started a download names the file and its
   size, under "Downloads". It waits up to 10 seconds for a download to finish.
   A download that takes longer to start is named in the next answer.
 - An address that is a file is no error any more: it is downloaded, and the
   page before it stays open. A PDF opens in Chromium's viewer, for the owner,
-  and is also saved, because no snapshot holds the viewer's content.
+  and is also saved, because no snapshot holds the viewer's content. For that
+  the browser loads it a second time. If that takes more than 20 seconds or
+  the website then sends something else, as with a link that works once, the
+  answer says that the PDF could not be saved.
 - `browser_file_upload` and `browser_drop` also take a downloaded file by its
-  plain name. Otherwise they reach only files in `/data/files` and Playwright's
-  output folder, not the profile.
+  plain name; if a file brought in has the same name, they ask for the path.
+  Otherwise they reach only files in `/data/files` and Playwright's output
+  folder, not the profile, whatever workspace the AI app names
+  (`--ignore-roots`).
 - Downloads survive restarts and updates. The oldest are deleted when there
   are more than 100 or they take more than 500 MB; the newest always stays.
-  Files brought in for uploads and unfinished downloads go at every start.
+  Files brought in for uploads and unfinished downloads go at every start,
+  the oldest brought in also when they take more than 100 MB.
 - Chromium asks on the screen before it keeps some files, such as programs and
   files from unencrypted (`http`) websites. Until the owner confirms, the download counts as unfinished.
 
@@ -282,7 +288,9 @@ A page counts when
 - it shows a field for a user name or password (by the field's type and
   `autocomplete`, not one for a new password), and either its address is that
   of a sign-in page (`/login`, `sso.…` and the like) or the AI app had asked
-  for another page and was sent there.
+  for another page and was sent there. After a request for a site's front
+  page, the page it leads to must consist of little else than the form,
+  because many front pages lead on to a start page with a login box.
 
 A login box in the header of an open page does not count. Not recognised are
 sign-in pages without such a field and address, for example one that only
@@ -293,6 +301,11 @@ palaia can tell the owner. A site leaves the list when the page that was asked
 for opens, when the tab moves from the sign-in page to another page of the
 site (also when the owner signs in on the screen), after 24 hours, and at a
 restart.
+
+The owner's password stays out of the AI app's reach once it is sent:
+`browser_network_request` withholds what a request sent and the headers that
+carry credentials (cookies, `Authorization`, tokens). What an open page itself
+holds can still be read by an AI app, as with any page.
 
 palaia itself marks every result of this add-on as untrusted content
 written by third parties, because it declares the `network` permission
@@ -338,7 +351,7 @@ is `listed` or a route is set (see the two "Settings" sections). Playwright MCP 
 ```
 --port 8931 --host 0.0.0.0 --allowed-hosts '*'
 --cdp-endpoint http://127.0.0.1:9222 --output-dir /tmp/playwright-output
---shared-browser-context
+--shared-browser-context --ignore-roots
 ```
 
 Playwright MCP does not start a browser of its own: launched with
@@ -415,10 +428,12 @@ the same network (using the image's own node as the client):
 4. opens a small website (`smoke/files-fixture.mjs`): a clicked download and
    a PDF's address must be named in the answers, the PDF's text and the file
    itself readable, a file brought in and a downloaded one arrive in an upload
-   form, and no file outside the two folders be reachable; a redirect to a
-   sign-in page and an HTTP 401 must be named in the answer and the health
-   check, a login box on an open page not, and the note must go after the
-   sign-in;
+   form, and no file outside the two folders be reachable, even if the AI app
+   names the profile as its workspace; a PDF that does not load again must not
+   block the answer; a redirect to a sign-in page and an HTTP 401 must be
+   named in the answer and the health check, a login box on an open page not,
+   and the note must go after the sign-in, whose password and session cookie
+   no network tool may return;
 5. sets a cookie and a local storage value, restarts the container while the
    browser is open, and reads both back; the downloads must still be there;
    then sets another cookie, saves the cookies as a stop does, kills the

@@ -75,9 +75,11 @@ async function restore() {
   fs.rmSync(FILE);
   const saved = JSON.parse(text);
   const send = await connect();
-  const present = new Map((await lasting(send)).map((cookie) => [key(cookie), cookie.value]));
+  const present = new Map((await lasting(send)).map((cookie) => [key(cookie), cookie]));
   const now = Date.now() / 1000;
-  const missing = saved.filter((cookie) => cookie.expires > now && present.get(key(cookie)) !== cookie.value);
+  // A sign-in can be extended without a new value, so the end counts as well.
+  const same = (cookie, other) => other?.value === cookie.value && Math.abs(other.expires - cookie.expires) < 1;
+  const missing = saved.filter((cookie) => cookie.expires > now && !same(cookie, present.get(key(cookie))));
   let failed = 0;
   for (const cookie of missing) {
     // One by one: a single refused cookie would otherwise refuse them all.

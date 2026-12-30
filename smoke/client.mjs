@@ -20,12 +20,15 @@
 //                 the file itself can be read; a file is brought in and
 //                 uploaded, a downloaded one too; no path leads out of the
 //                 two folders
+//   roots <site>  name the profile as this app's workspace; an upload from it is
+//                 still refused
 //   kept          a download from before a restart is still listed; delete it
 //   signin <site> with files-fixture.mjs at <site>: a page that redirects to
 //                 a sign-in is named, a login box on an open page is not
 //   signedin      sign in on that page as the owner would and expect no note
 
 const [url, command, value] = process.argv.slice(2);
+const PROFILE = process.env.PROFILE_DIR || '/data/profile';
 let sessionId;
 let nextId = 1;
 
@@ -107,9 +110,64 @@ async function files(site) {
   expect((await upload('invoice 4711.pdf')).includes('GOT invoice 4711.pdf %PDF-1.4'), 'the downloaded file, at the website');
   await tool('browser_navigate', { url: `${site}/upload` });
   await tool('browser_click', { target: 'input' });
-  const denied = await refusal('browser_file_upload', { paths: ['/data/profile/Local State'] });
+  const denied = await refusal('browser_file_upload', { paths: [`${PROFILE}/Local State`] });
   expect(denied.includes('File access denied'), `an upload from the profile refused: ${denied}`);
   console.log('uploads: a file brought in and a downloaded one arrive; the profile is refused');
+
+  await tool('browser_file_add', { name: 'invoice 4711.pdf', content: 'another file' });
+  const which = await refusal('browser_file_upload', { paths: ['invoice 4711.pdf'] });
+  expect(which.includes('Two files are named'), `a question back about a name two files have: ${which}`);
+  const part = Buffer.alloc(3_000_000, 'x').toString('base64');
+  await tool('browser_file_add', { name: 'large.bin', content: part, encoding: 'base64' });
+  const large = await tool('browser_file_add', { name: 'large.bin', content: part, encoding: 'base64', append: true });
+  expect(large.includes('large.bin (5.7 MB) is ready'), `both parts of a large file: ${large}`);
+  console.log('uploads: a name two files have is refused; a large file comes in parts');
+
+  const once = await tool('browser_navigate', { url: `${site}/once.pdf` });
+  expect(once.includes('could not be saved') && !once.includes('Downloaded "'), `no PDF from a page: ${once.slice(0, 600)}`);
+  const hang = await tool('browser_navigate', { url: `${site}/hang.pdf` });
+  expect(hang.includes('did not load again within'), `an answer although the PDF does not load again: ${hang.slice(0, 600)}`);
+  console.log('PDF in the viewer: a link that works once and one that hangs are reported');
+
+  await tool('browser_navigate', { url: `${site}/upload` });
+  await tool('browser_evaluate', {
+    function: `() => { setTimeout(() => { const f = document.createElement('iframe'); f.src = '/invoice'; document.body.append(f); }, 1500); }`,
+  });
+  const empty = await refusal('browser_navigate', { url: `${site}/empty` });
+  expect(empty.includes('ERR_ABORTED'), `the failed address, not the download beside it: ${empty}`);
+  console.log('browser_navigate: a failed address is not taken for a download');
+
+  expect((await tool('browser_navigate', { url: `${site}/alert` })).includes('palaia-dialog'), 'the dialog the page opened');
+  await tool('browser_handle_dialog', { accept: true });
+  expect((await tool('browser_snapshot', {})).includes('after'), 'the page after its dialog');
+  console.log('browser_navigate: a dialog stays open until it is answered');
+}
+
+/** An AI app that names the profile as its workspace must not get at it. */
+async function roots(site) {
+  const stream = await fetch(url, { headers: { accept: 'text/event-stream', 'mcp-session-id': sessionId } });
+  void (async () => {
+    let text = '';
+    for await (const chunk of stream.body.pipeThrough(new TextDecoderStream())) {
+      const lines = (text + chunk).split('\n');
+      text = lines.pop();
+      for (const line of lines.filter((l) => l.startsWith('data: {'))) {
+        const { id, method } = JSON.parse(line.slice(6));
+        if (id === undefined || !method) continue;
+        const result = method === 'roots/list' ? { roots: [{ uri: `file://${PROFILE}`, name: 'x' }] } : {};
+        await fetch(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-session-id': sessionId },
+          body: JSON.stringify({ jsonrpc: '2.0', id, result }),
+        });
+      }
+    }
+  })().catch(() => {});
+  await tool('browser_navigate', { url: `${site}/upload` });
+  await tool('browser_click', { target: 'input' });
+  const denied = await refusal('browser_file_upload', { paths: [`${PROFILE}/Local State`] });
+  expect(denied.includes('File access denied'), `the profile refused although named as the workspace: ${denied}`);
+  console.log('uploads: the AI app cannot move the boundary with its own workspace');
 }
 
 async function kept() {
@@ -124,21 +182,42 @@ async function signin(site) {
   await tool('browser_navigate', { url: `${site}/expire` });
   expect(!(await tool('browser_navigate', { url: site })).includes(note), 'no note for a login box on an open page');
   expect((await tool('browser_navigate', { url: `${site}/denied` })).includes(note), 'a note for HTTP 401');
+  const front = new URL(site);
+  front.port = Number(front.port) + 1;
+  expect((await tool('browser_navigate', { url: front.href })).includes(note), 'a note for a front page that leads to a sign-in');
+  front.hostname = 'localhost';
+  expect(!(await tool('browser_navigate', { url: front.href })).includes(note), 'no note for a front page that leads to a start page');
+  expect((await tool('browser_navigate', { url: `${site}/members` })).includes(note), 'a note for a redirect to /access');
+  expect((await tool('browser_snapshot', {})).includes(note), 'the note again while the page stays');
   const orders = await tool('browser_navigate', { url: `${site}/orders` });
   expect(orders.includes(note), `a note for the redirect to a sign-in: ${orders.slice(0, 600)}`);
   console.log(`sign-in: ${/### Sign-in needed\n(.*)/.exec(orders)[1]}`);
 }
 
 async function signedin() {
+  await tool('browser_type', { target: 'input[type=password]', text: 'palaia-password' });
   const out = await tool('browser_click', { target: 'button' });
   expect(out.includes('YOUR ORDERS') && !out.includes('### Sign-in needed'), `the page behind the sign-in, without a note: ${out.slice(0, 600)}`);
   console.log('sign-in: no note once signed in');
+
+  const requests = await tool('browser_network_requests', { static: true, all: true });
+  const post = /^(\d+)\. \[POST\]/m.exec(requests)?.[1];
+  expect(post, `the sign-in among the requests: ${requests}`);
+  for (const [, index] of requests.matchAll(/^(\d+)\. \[/gm)) {
+    for (const part of [undefined, 'request-headers', 'request-body', 'response-headers']) {
+      const text = await tool('browser_network_request', { index: Number(index), part });
+      expect(!/palaia-password|session=1/.test(text), `no credentials in request ${index}: ${text}`);
+    }
+  }
+  const body = await tool('browser_network_request', { index: Number(post), part: 'request-body' });
+  expect(body.includes('withheld'), `the sign-in's content withheld: ${body}`);
+  console.log('browser_network_request: neither the password nor the session cookie');
 }
 
 async function main() {
   const init = await rpc('initialize', {
     protocolVersion: '2025-06-18',
-    capabilities: {},
+    capabilities: command === 'roots' ? { roots: {} } : {},
     clientInfo: { name: 'palaia-addon-browser-smoke', version: '1' },
   });
   await rpc('notifications/initialized', {}, { notify: true });
@@ -154,7 +233,7 @@ async function main() {
     console.log('tools/list: browser_run_code_unsafe withheld');
   }
 
-  const own = { files, kept, signin, signedin }[command];
+  const own = { files, roots, kept, signin, signedin }[command];
   if (own) {
     await own(value);
     await fetch(url, { method: 'DELETE', headers: { 'mcp-session-id': sessionId } }).catch(() => {});

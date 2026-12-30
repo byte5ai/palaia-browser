@@ -453,7 +453,8 @@ exec 3<>"$STDIN_FIFO"
 log "starting Playwright MCP on :${MCP_PORT}"
 # mcp-server.cjs is Playwright MCP's own command line without the tool that
 # runs arbitrary code in this process (see that file). Uploads may take files
-# from its working directory and the output directory only.
+# from its working directory and the output directory only; without
+# --ignore-roots an AI app could name another folder, such as the profile.
 cd "$FILES_DIR" || { log "cannot open $FILES_DIR"; stop_all 1; }
 node /opt/palaia-browser/mcp-server.cjs \
   --port "$MCP_PORT" \
@@ -462,6 +463,7 @@ node /opt/palaia-browser/mcp-server.cjs \
   --cdp-endpoint "http://127.0.0.1:${CDP_PORT}" \
   --output-dir "$OUTPUT_DIR" \
   --shared-browser-context \
+  --ignore-roots \
   <&3 &
 PIDS[mcp]=$!
 cd /tmp || stop_all 1
