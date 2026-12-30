@@ -102,18 +102,21 @@ const net = require('node:net');
 EOF
 
 echo "== files and sign-ins"
-SITE="http://$NAME-site:8080"
-docker run -d -i --name "$NAME-site" --network "$NET" --entrypoint node "$IMAGE" \
+# On the browser's own loopback: from an unencrypted website elsewhere, Chromium
+# keeps a download only after the owner confirms it on the screen.
+SITE="http://127.0.0.1:8080"
+docker run -d -i --name "$NAME-site" --network "container:$NAME" --entrypoint node "$IMAGE" \
   -e "$(cat "$HERE/files-fixture.mjs")" --input-type=module >/dev/null
 sign_ins() { docker exec "$NAME" node /opt/palaia-browser/healthcheck.mjs | sed -n 's/.*"sign_in":\(\[.*\]\)}$/\1/p'; }
 [[ "$(sign_ins)" == '[]' ]] || fail "the health check names a sign-in before any page: $(sign_ins)"
 client "$MCP_URL" files "$SITE" < "$HERE/client.mjs" || fail "files"
 client "$MCP_URL" signin "$SITE" < "$HERE/client.mjs" || fail "sign-in needed"
-[[ "$(sign_ins)" == *"\"site\":\"$NAME-site\""* ]] || fail "the health check does not name the site: $(sign_ins)"
+[[ "$(sign_ins)" == *"\"site\":\"127.0.0.1\""* ]] || fail "the health check does not name the site: $(sign_ins)"
 echo "health check: sign_in $(sign_ins)"
 client "$MCP_URL" signedin < "$HERE/client.mjs" || fail "signed in"
 [[ "$(sign_ins)" == '[]' ]] || fail "the health check still names the site: $(sign_ins)"
 echo "health check: no sign-in needed any more"
+docker rm -f "$NAME-site" >/dev/null
 
 echo "== profile survives a restart (browser open while restarting)"
 probe="smoke$RANDOM"

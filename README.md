@@ -265,8 +265,8 @@ app or the owner on the screen started it (managed policy
 - Downloads survive restarts and updates. The oldest are deleted when there
   are more than 100 or they take more than 500 MB; the newest always stays.
   Files brought in for uploads and unfinished downloads go at every start.
-- Chromium asks on the screen before it keeps some kinds of files, such as
-  programs. Until the owner confirms, the download counts as unfinished.
+- Chromium asks on the screen before it keeps some files, such as programs and
+  files from unencrypted (`http`) websites. Until the owner confirms, the download counts as unfinished.
 
 The owner reaches the files through an AI app; the dashboard has no page for
 them.
