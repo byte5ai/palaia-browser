@@ -410,8 +410,11 @@ and open `http://127.0.0.1:6080/`.
 ## Release
 
 A tag `v<version>` on `main` (an owner action) makes CI build both
-architectures, run the smoke test, and push
-`ghcr.io/byte5ai/palaia-browser:<version>`. `VERSION` and `CHANGELOG.md`
+architectures as OCI archives, run the smoke tests on the images loaded from
+them, and push those archives, with their provenance attestations, as
+`ghcr.io/byte5ai/palaia-browser:<version>` (`script/push-image`). Nothing is
+built a second time. Every pull request runs the same push against a
+throwaway registry (`smoke/push-test.sh`). `VERSION` and `CHANGELOG.md`
 are bumped together in the PR before the tag (SemVer: fix = patch, feature =
 minor). Images up to 0.1.0 were built from `v3/addons/browser` in palaia and
 published as `ghcr.io/byte5ai/palaia-addon-browser`. The run summary shows the
