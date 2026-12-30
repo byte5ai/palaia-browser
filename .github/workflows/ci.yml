@@ -3,7 +3,8 @@ name: ci
 # Builds the add-on image for linux/amd64 and linux/arm64, each on a native
 # runner (no QEMU), loads it and runs smoke/smoke-test.sh, route-test.sh and
 # tailscale-test.sh under the add-on supervisor's runtime posture. Nothing is
-# pushed here; release.yml calls this workflow before it publishes.
+# pushed here. The build is an OCI archive: the tests run the image loaded from
+# it, and when release.yml calls this workflow, it publishes that very archive.
 #
 # Required check for the branch protection: "ci-required".
 #
@@ -12,6 +13,11 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      version:
+        description: The version to label the image with; the archives are kept for the caller.
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -51,16 +57,30 @@ jobs:
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      # With provenance, as the published image carries it.
       - name: Build (${{ matrix.platform }}, not pushed)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: ${{ matrix.platform }}
-          load: true
           push: false
-          tags: palaia-browser:ci
+          provenance: mode=max
+          outputs: type=oci,dest=${{ runner.temp }}/image-${{ matrix.arch }}.tar
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ inputs.version || 'ci' }}
+            org.opencontainers.image.title=palaia add-on: managed browser
+            org.opencontainers.image.licenses=MIT
           cache-from: type=gha,scope=browser-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=browser-${{ matrix.arch }}
+
+      - name: Load the image from the archive
+        run: skopeo copy "oci-archive:$RUNNER_TEMP/image-${{ matrix.arch }}.tar" docker-daemon:palaia-browser:ci
+
+      # The release's push, against a registry that lives for this step.
+      - name: Push the archive to a throwaway registry
+        run: smoke/push-test.sh "$RUNNER_TEMP/image-${{ matrix.arch }}.tar" palaia-browser:ci
 
       - name: Smoke test under the supervisor's posture
         run: smoke/smoke-test.sh palaia-browser:ci
@@ -73,6 +93,17 @@ jobs:
 
       - name: Route through a Tailscale exit node
         run: smoke/tailscale-test.sh palaia-browser:ci
+
+      # Already compressed, so it is stored as it is.
+      - name: Keep the tested archive for the release
+        if: inputs.version != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/image-${{ matrix.arch }}.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
 
       - name: Summary
         if: always()
