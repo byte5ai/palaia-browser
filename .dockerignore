@@ -7,4 +7,5 @@
 !mcp-server.cjs
 !route-proxy.cjs
 !files.cjs
+!cookies.cjs
 !sign-in.cjs

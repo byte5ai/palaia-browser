@@ -10,6 +10,7 @@
 //                 with no link to a file inside the container
 //   set <value>   navigate, store <value> in a cookie and in localStorage
 //   get <value>   navigate, expect <value> in both
+//   cookie <value>  navigate, expect <value> in the cookie only
 //   listed        with site access limited to example.com: navigate there,
 //                 expect a request from the page to https://example.org
 //                 refused while one to example.com loads, then expect
@@ -211,6 +212,10 @@ async function main() {
       function: `() => { document.cookie = 'palaia_smoke=${value}; max-age=86400; path=/'; localStorage.setItem('palaia_smoke', '${value}'); }`,
     });
     console.log(`set cookie and localStorage to ${value}`);
+  } else if (command === 'cookie') {
+    const out = await tool('browser_evaluate', { function: '() => document.cookie' });
+    expect(out.includes(`palaia_smoke=${value}`), `cookie palaia_smoke=${value}`);
+    console.log(`read back: cookie palaia_smoke=${value}`);
   } else if (command === 'get') {
     const out = await tool('browser_evaluate', {
       function: `() => document.cookie + ' | ' + localStorage.getItem('palaia_smoke')`,
