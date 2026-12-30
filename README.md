@@ -15,11 +15,12 @@ One container runs:
   owner signs in through it on the dashboard's screen whether an AI app is
   connected or not. Its DevTools port listens on `127.0.0.1:9222` only.
 - **Playwright MCP** [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp)
-  `0.0.86` (pinned in `package.json` and `package-lock.json`), attached to
+  `0.0.88` (pinned in `package.json` and `package-lock.json`), attached to
   that Chromium over CDP, so AI apps use the owner's tabs and sign-ins. It
   is started through `mcp-server.cjs`, which withholds the one tool that
-  runs arbitrary code and puts the page's content into the answers (see
-  "Tools" below).
+  runs arbitrary code, puts the page's content into the answers, and adds
+  the tools for files and the notes about sign-ins (see "Tools", "Files" and
+  "Sign-ins" below).
 - **x11vnc** on the display, listening on `127.0.0.1:5900` inside the
   container only.
 - **websockify** on port 6080 (VNC over a WebSocket), bridged to that local
@@ -199,13 +200,14 @@ container's health log (`docker inspect`, `State.Health.Log[].Output`):
 
 ```json
 {"mcp":"ok","route":{"route":"proxy","target":"proxy socks5://proxy.example.net:1080",
- "state":"reachable","detail":"proxy answers","checked_at":"…","last_ok_at":"…","last_error_at":null}}
+ "state":"reachable","detail":"proxy answers","checked_at":"…","last_ok_at":"…","last_error_at":null},
+ "sign_in":[{"site":"shop.example.com","since":"…"}]}
 ```
 
 `state` is `starting`, `reachable` or `unreachable`; `detail` says why
 (for example "the exit node home-router is offline" or "proxy … refused
 the user name or password"). With the direct route it is
-`{"mcp":"ok","route":{"route":"direct"}}`. The route is checked every 30
+`{"mcp":"ok","route":{"route":"direct"},"sign_in":[]}`. The route is checked every 30
 seconds (every 5 while it is down) and after every request that fails on
 it. A route that is down does not make the add-on unhealthy: the screen
 keeps working and pages say what is wrong. `route-proxy.cjs` also logs every
@@ -238,6 +240,60 @@ answer with a link to it, which no AI app can open here; `mcp-server.cjs`
 changes that. For new console messages the answer names
 `browser_console_messages`.
 
+### Files
+
+Every download goes to `/data/files/downloads` on the volume, whether an AI
+app or the owner on the screen started it (managed policy
+`DownloadDirectory`). `files.cjs` tells the AI apps and adds four tools:
+
+| Tool | What it does |
+|------|--------------|
+| `browser_downloads` | Lists the files as JSON: `{"files":[{"name","size","type","downloaded_at"}],"unfinished":0}`, newest first |
+| `browser_download_read` | The text of a PDF (with `pdftotext`) or text file, up to 50,000 characters per answer (`offset` goes on), or an image. With `as_file`, the unchanged file as an embedded resource, up to 20 MB |
+| `browser_download_delete` | Deletes one file |
+| `browser_file_add` | Brings in a file for an upload form, as text or base64, up to 20 MB, and returns the path for `browser_file_upload` and `browser_drop` |
+
+- The answer to the action that started a download names the file and its
+  size, under "Downloads". It waits up to 10 seconds for a download to finish.
+  A download that takes longer to start is named in the next answer.
+- An address that is a file is no error any more: it is downloaded, and the
+  page before it stays open. A PDF opens in Chromium's viewer, for the owner,
+  and is also saved, because no snapshot holds the viewer's content.
+- `browser_file_upload` and `browser_drop` also take a downloaded file by its
+  plain name. Otherwise they reach only files in `/data/files` and Playwright's
+  output folder, not the profile.
+- Downloads survive restarts and updates. The oldest are deleted when there
+  are more than 100 or they take more than 500 MB; the newest always stays.
+  Files brought in for uploads and unfinished downloads go at every start.
+- Chromium asks on the screen before it keeps some files, such as programs and
+  files from unencrypted (`http`) websites. Until the owner confirms, the download counts as unfinished.
+
+The owner reaches the files through an AI app; the dashboard has no page for
+them.
+
+### Sign-ins
+
+When a website asks for a sign-in, the answer says so under "Sign-in needed",
+names the site and tells the AI app to ask the owner to sign in on the
+browser's screen. `sign-in.cjs` decides this without judging the page's text.
+A page counts when
+
+- the site answered with HTTP 401, or
+- it shows a field for a user name or password (by the field's type and
+  `autocomplete`, not one for a new password), and either its address is that
+  of a sign-in page (`/login`, `sso.…` and the like) or the AI app had asked
+  for another page and was sent there.
+
+A login box in the header of an open page does not count. Not recognised are
+sign-in pages without such a field and address, for example one that only
+offers "Continue with …" buttons.
+
+The health check reports the sites too (`sign_in`, see "Route status"), so
+palaia can tell the owner. A site leaves the list when the page that was asked
+for opens, when the tab moves from the sign-in page to another page of the
+site (also when the owner signs in on the screen), after 24 hours, and at a
+restart.
+
 palaia itself marks every result of this add-on as untrusted content
 written by third parties, because it declares the `network` permission
 (the hub's `palaia_hub.upstream.untrusted`).
@@ -245,8 +301,8 @@ written by third parties, because it declares the `network` permission
 ## Volume
 
 `/data` is the add-on's named volume. The browser profile lives in
-`/data/profile` (cookies, local storage, logins), so it survives restarts and
-image updates. Treat it as a credential: whoever has the volume has the
+`/data/profile` (cookies, local storage, logins) and downloads in
+`/data/files/downloads`, so both survive restarts and image updates. Treat it as a credential: whoever has the volume has the
 logged-in sessions.
 
 The image contains an empty `/data` owned by uid/gid 1000. Docker fills a
@@ -266,7 +322,7 @@ The image is built for exactly what the supervisor always applies:
 - Runs as uid/gid 1000 (`node`).
 - Root filesystem read-only. Every runtime write goes to `/tmp` (`HOME`,
   X socket and lock, font and shader caches, Playwright output) or to
-  `/data` (the profile).
+  `/data` (the profile and the files).
 - Chromium runs with `--no-sandbox`: its sandbox needs user namespaces or a
   setuid helper, both unavailable without capabilities. The container is the
   isolation boundary.
@@ -351,15 +407,22 @@ the same network (using the image's own node as the client):
    running after that session ended;
 3. fetches `:6080/vnc.html` (expects 200) and checks that ports 5900 (VNC)
    and 9222 (DevTools) are refused;
-4. sets a cookie and a local storage value, restarts the container while the
-   browser is open, and reads both back;
-5. checks that `docker stop` takes less than 10 seconds and exits 0;
-6. starts it again with site access `listed` and only `example.com`:
+4. opens a small website (`smoke/files-fixture.mjs`): a clicked download and
+   a PDF's address must be named in the answers, the PDF's text and the file
+   itself readable, a file brought in and a downloaded one arrive in an upload
+   form, and no file outside the two folders be reachable; a redirect to a
+   sign-in page and an HTTP 401 must be named in the answer and the health
+   check, a login box on an open page not, and the note must go after the
+   sign-in;
+5. sets a cookie and a local storage value, restarts the container while the
+   browser is open, and reads both back; the downloads must still be there;
+6. checks that `docker stop` takes less than 10 seconds and exits 0;
+7. starts it again with site access `listed` and only `example.com`:
    a request from that page to `https://example.org` must fail while one to
    `example.com` loads, `https://example.org` must be refused as a page, and
    neither the policy file nor a new file in its folder can be written from
    inside the container;
-7. starts it with `listed` and an empty list and expects it to stop with a
+8. starts it with `listed` and an empty list and expects it to stop with a
    message saying so.
 
 Step 2 also checks that `browser_run_code_unsafe` is not offered.

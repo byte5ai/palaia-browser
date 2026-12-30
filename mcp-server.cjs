@@ -1,5 +1,7 @@
-// Starts Playwright MCP as its own cli.js does, with two changes: one tool is
-// withheld, and answers hold the page's content instead of links to files.
+// Starts Playwright MCP as its own cli.js does, with these changes: one tool is
+// withheld, answers hold the page's content instead of links to files, files
+// can be taken out of and into the browser, and a website that asks for a
+// sign-in is named.
 //
 // 1. The withheld tool.
 //
@@ -27,6 +29,9 @@
 // browser_snapshot does it, and the console hint names the tool that returns
 // the messages. No flag or config option does this. The smoke test fails if an
 // update brings the links back.
+//
+// 3. Files (files.cjs) and sign-ins (sign-in.cjs). Their tools join the list,
+// and their notes go into the answer as sections of their own.
 'use strict';
 
 const WITHHELD = 'browser_run_code_unsafe';
@@ -34,6 +39,8 @@ const WITHHELD = 'browser_run_code_unsafe';
 const { program } = require('playwright-core/lib/utilsBundle');
 const { tools } = require('playwright-core/lib/coreBundle');
 const packageJSON = require('@playwright/mcp/package.json');
+const files = require('./files.cjs');
+const signIn = require('./sign-in.cjs');
 
 const list = tools.browserTools;
 const index = Array.isArray(list) ? list.findIndex((tool) => tool.schema?.name === WITHHELD) : -1;
@@ -57,8 +64,8 @@ const adapted = new WeakSet();
 function answerInline(response) {
   const proto = Object.getPrototypeOf(response);
   if (adapted.has(proto)) return;
-  const { setIncludeFullSnapshot, _build } = proto;
-  if (typeof setIncludeFullSnapshot !== 'function' || typeof _build !== 'function') {
+  const { setIncludeFullSnapshot, _build, serialize } = proto;
+  if ([setIncludeFullSnapshot, _build, serialize].some((method) => typeof method !== 'function')) {
     throw new Error(`Playwright MCP ${packageJSON.version} builds its answers differently; check mcp-server.cjs.`);
   }
   proto.setIncludeSnapshot = function () {
@@ -74,17 +81,77 @@ function answerInline(response) {
           : line,
       );
     }
+    const notes = Object.entries(this.palaiaNotes || {})
+      .filter(([, content]) => content.length)
+      .map(([title, content]) => ({ title, content }));
+    // Before the snapshot, which can be long.
+    const at = sections.findIndex((section) => section.title.startsWith('Snapshot'));
+    sections.splice(at < 0 ? sections.length : at, 0, ...notes);
     return sections;
+  };
+  proto.serialize = async function () {
+    const result = await serialize.call(this);
+    if (this.palaiaContent) result.content.push(...this.palaiaContent);
+    return result;
   };
   adapted.add(proto);
 }
+
+// Tools after which the page may have changed or a download begun.
+const ACTS = new Set([
+  'browser_navigate', 'browser_navigate_back', 'browser_click', 'browser_type', 'browser_fill_form',
+  'browser_press_key', 'browser_select_option', 'browser_handle_dialog', 'browser_evaluate',
+  'browser_wait_for', 'browser_snapshot', 'browser_tabs',
+]);
+// Those that commonly start one: their answer waits a moment for it.
+const STARTS_DOWNLOAD = new Set(['browser_click', 'browser_press_key', 'browser_handle_dialog']);
+const TAKES_FILES = new Set(['browser_file_upload', 'browser_drop']);
+
 for (const tool of list) {
   const { handle } = tool;
-  tool.handle = (context, params, response, signal) => {
+  const { name } = tool.schema;
+  tool.handle = async (context, params, response, signal) => {
     answerInline(response);
-    return handle(context, params, response, signal);
+    files.before(context);
+    if (TAKES_FILES.has(name) && params.paths) params = { ...params, paths: files.uploadPaths(params.paths) };
+    if (!ACTS.has(name)) return handle(context, params, response, signal);
+
+    const opens = name === 'browser_navigate';
+    if (opens) signIn.navigating(context.currentTab());
+    let failure;
+    try {
+      await handle(context, params, response, signal);
+    } catch (error) {
+      failure = error;
+    }
+    // An address that is a file: Chromium downloads it and stays on its page.
+    const isFile = opens && /Download is starting|net::ERR_ABORTED/.test(failure?.message);
+    if (failure && !isFile) throw failure;
+    const unsaved = isFile ? undefined : await files.savePdf(context.currentTab());
+    const downloads = await files.news(context, {
+      startMs: isFile ? 3000 : STARTS_DOWNLOAD.has(name) ? 300 : 0,
+    });
+    if (unsaved) downloads.push(unsaved);
+    if (isFile) {
+      if (!downloads.length) throw failure;
+      response.addTextResult('The address is a file, which was downloaded. The page before it is still open.');
+      response.setIncludeSnapshot();
+    }
+    response.palaiaNotes = {
+      Downloads: downloads,
+      'Sign-in needed': await signIn.check(context.currentTab(), opens && !isFile ? params.url : undefined),
+    };
   };
 }
+list.push(...files.tools.map((tool) => ({
+  ...tool,
+  handle: async (context, params, response) => {
+    answerInline(response);
+    files.before(context);
+    await tool.handle(context, params, response);
+  },
+})));
+files.prune();
 
 const command = program.version('Version ' + packageJSON.version).name('Playwright MCP');
 tools.decorateMCPCommand(command, packageJSON.version);

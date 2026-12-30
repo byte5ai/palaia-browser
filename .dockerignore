@@ -6,3 +6,5 @@
 !healthcheck.mjs
 !mcp-server.cjs
 !route-proxy.cjs
+!files.cjs
+!sign-in.cjs

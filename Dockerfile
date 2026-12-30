@@ -50,7 +50,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund \
  && npm cache clean --force
 
-# Display stack, VNC, noVNC and the init process, then Playwright's Chromium
+# Display stack, VNC, noVNC, the init process and pdftotext (the text of
+# downloaded PDFs, files.cjs), then Playwright's Chromium
 # with its OS dependencies. `--no-shell` skips the headless shell: this image
 # only runs the headed browser. The entrypoint starts it from a fixed path,
 # `/usr/local/bin/palaia-chromium`, linked here to the one revision Playwright
@@ -64,6 +65,7 @@ RUN apt-get update \
       x11vnc \
       novnc \
       websockify \
+      poppler-utils \
  && ./node_modules/.bin/playwright-core install --with-deps --no-shell chromium \
  && set -- /ms-playwright/chromium-*/chrome-linux*/chrome \
  && [ "$#" -eq 1 ] && [ -x "$1" ] \
@@ -79,7 +81,7 @@ RUN printf '%s\n' \
 
 COPY entrypoint.sh /usr/local/bin/palaia-browser-entrypoint
 COPY healthcheck.mjs /opt/palaia-browser/healthcheck.mjs
-COPY mcp-server.cjs /opt/palaia-browser/mcp-server.cjs
+COPY mcp-server.cjs files.cjs sign-in.cjs /opt/palaia-browser/
 COPY route-proxy.cjs /opt/palaia-browser/route-proxy.cjs
 COPY --from=tailscale /out/tailscale /out/tailscaled /usr/local/bin/
 

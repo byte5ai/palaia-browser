@@ -16,11 +16,15 @@
 // The route's state comes from route-proxy.cjs and never holds credentials. A
 // route that is down does not make the add-on unhealthy: the browser and its
 // screen keep working, and pages say the route is unreachable.
+//
+// "sign_in" lists the websites that asked for a sign-in, written by
+// sign-in.cjs: [{"site":"example.com","since":"…"}], empty when there is none.
 
 import { readFileSync } from 'node:fs';
 
 const URL_MCP = 'http://127.0.0.1:8931/mcp';
 const ROUTE_STATUS_FILE = '/tmp/runtime/route-status.json';
+const SIGN_IN_FILE = '/tmp/runtime/sign-in.json';
 const TIMEOUT_MS = 4000;
 
 async function main() {
@@ -65,9 +69,17 @@ function routeStatus() {
   }
 }
 
+function signIns() {
+  try {
+    return JSON.parse(readFileSync(SIGN_IN_FILE, 'utf8'));
+  } catch {
+    return [];
+  }
+}
+
 main().then(
   () => {
-    console.log(JSON.stringify({ mcp: 'ok', route: routeStatus() }));
+    console.log(JSON.stringify({ mcp: 'ok', route: routeStatus(), sign_in: signIns() }));
     process.exit(0);
   },
   (err) => {
