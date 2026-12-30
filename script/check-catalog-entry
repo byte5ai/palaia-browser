@@ -26,8 +26,15 @@ DEFAULT = (
 ENTRY_ID = "palaia.browser"
 IMAGE = "ghcr.io/byte5ai/palaia-browser:"
 ROOT = Path(__file__).resolve().parent.parent
-#: Settings that carry credentials; palaia must declare them as secrets.
-SECRET_SETTINGS = ("proxy_password", "tailscale_auth_key")
+#: Settings palaia's network route replaces; the install form must not offer them.
+ROUTE_SETTINGS = (
+    "route",
+    "proxy_url",
+    "proxy_username",
+    "proxy_password",
+    "tailscale_auth_key",
+    "tailscale_exit_node",
+)
 
 
 def load(source: str) -> dict:
@@ -61,15 +68,15 @@ def main() -> int:
             problems.append(f"the setting {name} is offered, but entrypoint.sh never reads {name.upper()}")
     if (properties.get("site_access") or {}).get("enum") != ["all", "listed"]:
         problems.append("site_access must offer exactly 'all' and 'listed'")
-    # The route (byte5ai/palaia-browser#9) is optional in the catalog, but if
-    # offered it must offer exactly the routes entrypoint.sh knows, and its
-    # credentials must be secret settings: palaia keeps those out of every
-    # settings response and never hands them to a model.
-    if "route" in properties and (properties["route"] or {}).get("enum") != ["direct", "proxy", "tailscale"]:
-        problems.append("route must offer exactly 'direct', 'proxy' and 'tailscale'")
-    for name in SECRET_SETTINGS:
-        if name in properties and (properties[name] or {}).get("type") != "secret":
-            problems.append(f"{name} must be a secret setting (\"type\": \"secret\"), not {properties[name]!r}")
+    # palaia sets the route itself, from its own network route setting
+    # (byte5ai/palaia#1242). Without this declaration it would hand the
+    # browser plain proxy variables the add-on does not read; route fields in
+    # the form would compete with palaia's setting.
+    if entry.get("network_route") != "settings":
+        problems.append(f"network_route is {entry.get('network_route')!r}, the add-on needs 'settings'")
+    for name in ROUTE_SETTINGS:
+        if name in properties:
+            problems.append(f"the setting {name} is offered, but palaia's network route sets it")
 
     for problem in problems:
         print(f"FAIL: {problem}")

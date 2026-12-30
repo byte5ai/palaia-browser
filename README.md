@@ -117,56 +117,33 @@ Consequences the owner should know:
 
 By default the browser leaves through the palaia server's own internet
 connection. On a rented server every website then sees a data-centre
-address, and sites with a sign-in often treat that as suspicious. The route
-settings send all of the browser's traffic another way instead:
+address, and sites with a sign-in often treat that as suspicious. A route
+sends all of the browser's traffic another way instead.
 
-| Field | Variable | Values |
-|-------|----------|--------|
-| `route` | `ROUTE` | `direct` (the default): the server's own connection. `proxy`: through `proxy_url`. `tailscale`: through an exit node of the owner's tailnet |
-| `proxy_url` | `PROXY_URL` | `socks5://host:port` or `http://host:port`. Only scheme, host and port: an address with a user name or password in it is refused |
-| `proxy_username` | `PROXY_USERNAME` | The proxy's user name, if it wants one |
-| `proxy_password` | `PROXY_PASSWORD` | The proxy's password. A secret setting |
-| `tailscale_auth_key` | `TAILSCALE_AUTH_KEY` | An auth key from the Tailscale admin console. A secret setting. Needed for the first sign-in only |
-| `tailscale_exit_node` | `TAILSCALE_EXIT_NODE` | The exit node's name or Tailscale IP address, such as `home-router` or `100.101.102.103` |
+In palaia the owner chooses the route under **Settings › Network route**, for
+the whole server or for the browser alone
+([byte5ai/palaia#1242](https://github.com/byte5ai/palaia/issues/1242)), not in
+the add-on's own settings. palaia's catalog entry declares
+`"network_route": "settings"` and offers no route fields; palaia sets the
+variables itself:
 
-palaia's add-on index declares them like this, after the two site-access
-fields (`"type": "secret"` makes palaia keep the value in its secret store,
-show only that it is set, and never hand it to a model):
+- Own connection (`direct`): palaia sets none of them.
+- A proxy or an exit node: `ROUTE=proxy`,
+  `PROXY_URL=http://palaia-route:3128`, `PROXY_USERNAME` and
+  `PROXY_PASSWORD`. That proxy is palaia's route gateway, which forwards to
+  the owner's proxy or Tailscale exit node.
 
-```json
-"route": {
-  "type": "string",
-  "enum": ["direct", "proxy", "tailscale"],
-  "default": "direct",
-  "title": "How the browser reaches websites",
-  "description": "Through this server's own connection, through a proxy, or through an exit node of your tailnet (for example a computer at home)."
-},
-"proxy_url": {
-  "type": "string",
-  "title": "Proxy",
-  "description": "Only used with the proxy route. socks5://host:port or http://host:port, without user name or password."
-},
-"proxy_username": {
-  "type": "string",
-  "title": "Proxy user name",
-  "description": "Only used with the proxy route, if the proxy wants a sign-in."
-},
-"proxy_password": {
-  "type": "secret",
-  "title": "Proxy password",
-  "description": "Only used with the proxy route, if the proxy wants a sign-in."
-},
-"tailscale_auth_key": {
-  "type": "secret",
-  "title": "Tailscale auth key",
-  "description": "Only used with the Tailscale route. Create one in the Tailscale admin console (Settings, Keys). Needed for the first sign-in; the add-on keeps its sign-in afterwards."
-},
-"tailscale_exit_node": {
-  "type": "string",
-  "title": "Tailscale exit node",
-  "description": "Only used with the Tailscale route. The exit node's name or Tailscale IP address."
-}
-```
+The image reads these variables. `ROUTE=tailscale` is for running the image
+outside palaia:
+
+| Variable | Values |
+|----------|--------|
+| `ROUTE` | `direct` (the default): the server's own connection. `proxy`: through `PROXY_URL`. `tailscale`: through an exit node of the owner's tailnet |
+| `PROXY_URL` | `socks5://host:port` or `http://host:port`. Only scheme, host and port: an address with a user name or password in it is refused |
+| `PROXY_USERNAME` | The proxy's user name, if it wants one |
+| `PROXY_PASSWORD` | The proxy's password. Secret |
+| `TAILSCALE_AUTH_KEY` | An auth key from the Tailscale admin console. Secret. Needed for the first sign-in only |
+| `TAILSCALE_EXIT_NODE` | The exit node's name or Tailscale IP address, such as `home-router` or `100.101.102.103` |
 
 With a route, the browser can reach nothing except through it:
 
@@ -196,7 +173,7 @@ With a route, the browser can reach nothing except through it:
   initial environment (under `/proc`) still holds them. Neither appears in
   the log, in the status or in a tool result.
 
-Through Tailscale:
+Through Tailscale (`ROUTE=tailscale`, outside palaia):
 
 - tailscaled runs in userspace networking mode: no TUN device, no
   capabilities. The browser's device in the tailnet is named
@@ -211,9 +188,8 @@ Through Tailscale:
   exit node online and it answers a ping through the tailnet,
   `route-proxy.cjs` passes nothing on, because tailscaled would otherwise
   connect directly.
-- `TAILSCALE_LOGIN_SERVER` (not offered in the install form) points the
-  add-on at another control server, such as Headscale; the Tailscale smoke
-  test uses it.
+- `TAILSCALE_LOGIN_SERVER` points the add-on at another control server, such
+  as Headscale; the Tailscale smoke test uses it.
 
 ### Route status
 
@@ -413,8 +389,8 @@ pull request.
 
 CI also runs `script/check-catalog-entry`: palaia's catalog entry for this
 add-on (its starter index on palaia's `main`) must name this image and the
-ports and settings `entrypoint.sh` uses, offer exactly the routes it knows,
-and declare `proxy_password` and `tailscale_auth_key` as secret settings. A
+ports and settings `entrypoint.sh` uses, and declare
+`"network_route": "settings"` without offering route fields of its own. A
 change to either side that breaks that shows up here.
 
 To look at the screen by hand on a development machine, publish the noVNC
