@@ -269,7 +269,7 @@ app or the owner on the screen started it (managed policy
   files from unencrypted (`http`) websites. Until the owner confirms, the download counts as unfinished.
 
 The owner reaches the files through an AI app; the dashboard has no page for
-them.
+them yet ([byte5ai/palaia#1446](https://github.com/byte5ai/palaia/issues/1446)).
 
 ### Sign-ins
 

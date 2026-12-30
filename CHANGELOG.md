@@ -3,7 +3,7 @@
 All notable changes to the palaia browser add-on. Versions follow
 [SemVer](https://semver.org/); `VERSION` holds the current one.
 
-## Unreleased
+## 0.3.0
 
 - Files downloaded in the browser can be used: the answer names each download,
   and AI apps can list, read and delete the files, get the file itself, and
@@ -17,6 +17,8 @@ All notable changes to the palaia browser add-on. Versions follow
   ([#21](https://github.com/byte5ai/palaia-browser/issues/21)).
 - Uploads can no longer take files from all of `/tmp`, only from the folders
   for files.
+- Moves to Playwright MCP 0.0.88 with a newer Chromium, and to a newer Node 22
+  base image.
 
 ## 0.2.1
 
