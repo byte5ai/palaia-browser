@@ -89,7 +89,7 @@ jobs:
       # (byte5ai/palaia-browser#24).
       - name: Addresses the browser may open
         run: |
-          node --test smoke/addresses.test.cjs
+          node --test smoke/addresses.test.cjs smoke/route-proxy.test.cjs
           smoke/address-test.sh palaia-browser:ci
 
       # The owner-chosen route (byte5ai/palaia-browser#9): Squid and a SOCKS5

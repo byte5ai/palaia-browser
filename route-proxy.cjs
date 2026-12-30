@@ -217,6 +217,8 @@ function connect(host, port, timeoutMs, failure) {
     socket.once('connect', () => {
       clearTimeout(timer);
       socket.setNoDelay(true);
+      // Ends connections whose other side is gone; a quiet one may stay open.
+      socket.setKeepAlive(true, 60000);
       resolve(socket);
     });
     socket.once('error', (err) => {
@@ -544,7 +546,15 @@ async function addressesOf(host, port) {
 
 /** A connection to `host`, on the browser's route, to an address that was checked. */
 async function open(host, port) {
-  if (goesByName(host)) return tunnel(host, port);
+  if (goesByName(host)) {
+    // Where the name leads only the route knows, and it may lead back here.
+    if (ownPorts.has(port)) {
+      throw new BlockedError(
+        `port ${port} of ${nameOf(host)} is closed, because the Browser add-on uses this port itself. To let the browser open it, add its IP address in the Browser add-on's settings under "${SETTING}"`,
+      );
+    }
+    return tunnel(host, port);
+  }
   const addresses = await addressesOf(host, port);
   let failure;
   for (const [index, address] of addresses.entries()) {
@@ -660,7 +670,8 @@ function sendPage(res, page) {
     res.destroy();
     return;
   }
-  res.writeHead(page.status, {
+  // With its own reason: a refused attempt may have left the site's behind.
+  res.writeHead(page.status, http.STATUS_CODES[page.status], {
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-store',
     'content-length': Buffer.byteLength(page.body),
@@ -710,6 +721,10 @@ async function onRequest(req, res) {
       sendPage(res, failurePage(err));
       return;
     }
+    if (res.destroyed) {
+      socket.destroy();
+      return;
+    }
     Object.assign(options, {
       host,
       port,
@@ -731,15 +746,35 @@ async function onRequest(req, res) {
       return;
     }
     markWorking();
-    res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, endToEnd(upstreamRes.headers));
+    try {
+      res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, endToEnd(upstreamRes.headers));
+    } catch {
+      // Node reads some answers that it refuses to write, such as status 099.
+      out.destroy(new Error('the site sent an answer that cannot be read'));
+      return;
+    }
     upstreamRes.pipe(res);
     upstreamRes.on('error', () => res.destroy());
   });
   // The tunnel was paused after its handshake; the HTTP client reads from it
   // once it is attached.
-  out.on('socket', (socket) => socket.resume());
-  out.setTimeout(CONNECT_TIMEOUT_MS * 8, () => out.destroy(new Error('timeout')));
+  out.on('socket', (socket) => {
+    socket.resume();
+    if (!socket.connecting) return;
+    const timer = setTimeout(() => out.destroy(new Error('timeout')), CONNECT_TIMEOUT_MS);
+    for (const event of ['connect', 'close']) socket.once(event, () => clearTimeout(timer));
+  });
+  // The browser gave up: so does the request.
+  res.on('close', () => {
+    if (!res.writableFinished) out.destroy();
+  });
+  // Browsers ask for WebSockets through CONNECT, so nobody asked to switch.
+  out.on('upgrade', (_, socket) => {
+    socket.destroy();
+    out.emit('error', new Error('the site answered with another protocol'));
+  });
   out.on('error', (err) => {
+    if (res.destroyed) return;
     const routeErr =
       absolute && !res.headersSent
         ? new RouteError(`cannot connect to ${routeLabel} (${err.code || err.message})`)
@@ -790,10 +825,18 @@ async function onConnect(req, clientSocket, head) {
     clientSocket.end(`HTTP/1.1 ${status}\r\nContent-Length: 0\r\n\r\n`);
     return;
   }
+  if (clientSocket.destroyed) {
+    socket.destroy();
+    return;
+  }
   markWorking();
   socket.on('error', () => clientSocket.destroy());
   clientSocket.on('error', () => socket.destroy());
-  socket.on('close', () => clientSocket.destroy());
+  // A connection that ended is not torn down here: what the browser has not
+  // read yet still goes to it, then pipe() ends its side.
+  socket.on('close', () => {
+    if (!socket.readableEnded) clientSocket.destroy();
+  });
   clientSocket.on('close', () => socket.destroy());
   clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
   if (head && head.length) socket.write(head);
@@ -891,7 +934,7 @@ async function probe() {
 
 // ------------------------------------------------------------------ start
 
-const server = http.createServer({ requireHostHeader: false }, (req, res) => {
+const server = http.createServer({ requireHostHeader: false, requestTimeout: 0 }, (req, res) => {
   onRequest(req, res).catch((err) => {
     log(`request failed unexpectedly (${err.message})`);
     sendPage(res, failurePage(new RouteError('internal error')));

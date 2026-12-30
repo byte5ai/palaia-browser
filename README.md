@@ -146,7 +146,10 @@ range that is not public, in every spelling (`::ffff:10.0.0.1`).
   loopback or a link-local address, where cloud servers hand out credentials.
   Those need an entry that is an address or a range.
 - The add-on's own ports (8931, 6080, 5900, 9222, 3128, 1055) stay closed
-  whatever the setting says.
+  whatever the setting says. On a route, they are closed for every entered host
+  name, too.
+- On a route, an entered host name is resolved by the network behind the route,
+  which then decides where it leads. Enter only domains you control.
 - With `site_access` `listed`, a private site has to be in both settings.
 - An entry that cannot be read stops the add-on with a message in its log.
 
@@ -487,12 +490,13 @@ the same network (using the image's own node as the client):
 Step 2 also checks that `browser_run_code_unsafe` is not offered.
 
 ```bash
-node --test smoke/addresses.test.cjs
+node --test smoke/addresses.test.cjs smoke/route-proxy.test.cjs
 smoke/address-test.sh palaia-browser:dev
 ```
 
 These check which addresses the browser opens. The first covers the ranges and
-the setting (`addresses.cjs`). The second needs Docker and internet access: from
+the setting (`addresses.cjs`) and how the proxy copes with broken answers,
+aborted requests and slow readers. The second needs Docker and internet access: from
 an open page, a redirect, a link, a frame, a request, a WebSocket, a download,
 WebRTC and a name whose address changes must not lead to a private server that
 logs every connection; the add-on's own ports stay closed even with every
