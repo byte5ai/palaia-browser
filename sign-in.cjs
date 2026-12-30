@@ -9,7 +9,9 @@
 //   - it shows a field for a user name or password (by the field's type and
 //     autocomplete purpose, visible, and not a form for a new password), and
 //     either its address is that of a sign-in page or the AI app asked for
-//     another page of the site and was sent here.
+//     another page of the site and was sent here. A front page often leads on
+//     to a start page with a login box, so from there the page must consist of
+//     little else than the form.
 // A login box in the header of a page the AI app asked for is no sign-in page.
 'use strict';
 
@@ -92,10 +94,16 @@ function inspect() {
   const purpose = (el) => (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
   const fields = [...document.querySelectorAll('input')].filter(shown);
   const passwords = fields.filter((el) => el.type === 'password');
+  const isField = (el) => el.type === 'password' || purpose(el).some((p) => ['username', 'current-password', 'webauthn'].includes(p));
+  const credentials = fields.filter(isField);
+  // How much text the page has besides the form with the credentials.
+  const form = credentials[0]?.closest('form');
+  const besides = document.body.innerText.length - (form?.innerText.length || 0);
   return {
     status: performance.getEntriesByType('navigation')[0]?.responseStatus || 0,
     fresh: passwords.length > 1 || fields.some((el) => purpose(el).includes('new-password')),
-    field: passwords.length > 0 || fields.some((el) => purpose(el).some((p) => ['username', 'current-password', 'webauthn'].includes(p))),
+    field: credentials.length > 0,
+    only: credentials.some((el) => !el.closest('header, nav, aside, footer')) && besides < 300,
   };
 }
 
@@ -113,9 +121,11 @@ async function check(tab, asked) {
     new Promise((resolve) => setTimeout(resolve, 2000).unref()),
   ]);
   if (!seen) return [];
-  const sentHere = requested && pathOf(requested) !== '' &&
+  const sentHere = requested && (pathOf(requested) !== '' || seen.only) &&
     (pathOf(requested) !== pathOf(url) || !sameSite(bare(requested.hostname), bare(url.hostname)));
-  const needed = seen.status === 401 || (seen.field && !seen.fresh && (looksLikeSignIn(url) || sentHere));
+  // Looked at again without having moved on, it still is what it was.
+  const still = !requested && [...waiting.values()].some((entry) => entry.tabRef?.deref() === tab && entry.at === url.href);
+  const needed = seen.status === 401 || (seen.field && !seen.fresh && (looksLikeSignIn(url) || sentHere || still));
 
   if (!needed) {
     for (const entry of [...waiting.values()]) {

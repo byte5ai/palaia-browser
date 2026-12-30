@@ -207,8 +207,9 @@ else
   log "route: direct"
 fi
 # Every download, the owner's and the AI apps' alike, goes to one folder
-# without asking, where browser_downloads finds it.
-printf '{"DownloadDirectory": "%s", "PromptForDownloadLocation": false}\n' "$DOWNLOADS_DIR" \
+# without asking, where browser_downloads finds it. PDFs are downloaded too: no
+# tool can read what Chromium's viewer shows.
+printf '{"DownloadDirectory": "%s", "PromptForDownloadLocation": false, "AlwaysOpenPdfExternally": true}\n' "$DOWNLOADS_DIR" \
   > "$POLICY_DIR/palaia-downloads.json" || { log "cannot write the downloads policy"; exit 1; }
 chmod 0444 "$POLICY_DIR/palaia-downloads.json"
 chmod 0555 "$POLICY_DIR"
@@ -453,7 +454,8 @@ exec 3<>"$STDIN_FIFO"
 log "starting Playwright MCP on :${MCP_PORT}"
 # mcp-server.cjs is Playwright MCP's own command line without the tool that
 # runs arbitrary code in this process (see that file). Uploads may take files
-# from its working directory and the output directory only.
+# from its working directory and the output directory only; without
+# --ignore-roots an AI app could name another folder, such as the profile.
 cd "$FILES_DIR" || { log "cannot open $FILES_DIR"; stop_all 1; }
 node /opt/palaia-browser/mcp-server.cjs \
   --port "$MCP_PORT" \
@@ -462,6 +464,7 @@ node /opt/palaia-browser/mcp-server.cjs \
   --cdp-endpoint "http://127.0.0.1:${CDP_PORT}" \
   --output-dir "$OUTPUT_DIR" \
   --shared-browser-context \
+  --ignore-roots \
   <&3 &
 PIDS[mcp]=$!
 cd /tmp || stop_all 1

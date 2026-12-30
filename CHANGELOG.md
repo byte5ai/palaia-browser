@@ -3,7 +3,7 @@
 All notable changes to the palaia browser add-on. Versions follow
 [SemVer](https://semver.org/); `VERSION` holds the current one.
 
-## Unreleased
+## 0.3.0
 
 - Files downloaded in the browser can be used: the answer names each download,
   and AI apps can list, read and delete the files, get the file itself, and
@@ -16,7 +16,16 @@ All notable changes to the palaia browser add-on. Versions follow
   Chromium did not write it in time
   ([#21](https://github.com/byte5ai/palaia-browser/issues/21)).
 - Uploads can no longer take files from all of `/tmp`, only from the folders
-  for files.
+  for files, and an AI app can no longer widen that to the browser's profile
+  by naming it as its workspace.
+- `browser_network_request` is no longer offered, and
+  `browser_network_requests` lists addresses without their parameters. An AI
+  app could otherwise read the password the owner typed on the screen from the
+  sign-in request.
+- PDFs are downloaded instead of being shown on the browser's screen, so AI
+  apps can read them.
+- Moves to Playwright MCP 0.0.88 with a newer Chromium, and to a newer Node 22
+  base image.
 
 ## 0.2.1
 

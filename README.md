@@ -222,7 +222,7 @@ an auth key before the first sign-in.
 ## Tools
 
 The add-on offers Playwright MCP's core tools; the optional `vision`, `pdf`
-and `devtools` sets are not switched on. One core tool is withheld:
+and `devtools` sets are not switched on. Two core tools are withheld:
 `browser_run_code_unsafe` runs arbitrary JavaScript in the Playwright MCP
 process (its own description calls it "RCE-equivalent"). No flag or config
 file switches it off, so `mcp-server.cjs` removes it from the list Playwright
@@ -232,6 +232,12 @@ that a web page talked into calling it could otherwise read and send
 anything the process can reach and rewrite the site-access policy.
 `browser_evaluate`, which runs JavaScript inside the page and so under the
 browser's own rules, stays.
+
+`browser_network_request` returns what a request sent and got. The owner signs
+in on the same screen, so that would hand their password, cookies or tokens to
+an AI app. `browser_network_requests`, the list of requests, stays, with
+addresses that end before their parameters. What an open page itself holds can
+still be read by an AI app, as with any page.
 
 Every answer to an action (`browser_navigate`, `browser_click` and so on)
 holds the page's snapshot itself, so no `browser_snapshot` call has to
@@ -251,25 +257,29 @@ app or the owner on the screen started it (managed policy
 | `browser_downloads` | Lists the files as JSON: `{"files":[{"name","size","type","downloaded_at"}],"unfinished":0}`, newest first |
 | `browser_download_read` | The text of a PDF (with `pdftotext`) or text file, up to 50,000 characters per answer (`offset` goes on), or an image. With `as_file`, the unchanged file as an embedded resource, up to 20 MB |
 | `browser_download_delete` | Deletes one file |
-| `browser_file_add` | Brings in a file for an upload form, as text or base64, up to 20 MB, and returns the path for `browser_file_upload` and `browser_drop` |
+| `browser_file_add` | Brings in a file for an upload form, as text or base64, and returns the path for `browser_file_upload` and `browser_drop`. Up to 3 MB per call; a larger file, up to 20 MB, comes in parts with `append_to` |
 
 - The answer to the action that started a download names the file and its
   size, under "Downloads". It waits up to 10 seconds for a download to finish.
   A download that takes longer to start is named in the next answer.
 - An address that is a file is no error any more: it is downloaded, and the
-  page before it stays open. A PDF opens in Chromium's viewer, for the owner,
-  and is also saved, because no snapshot holds the viewer's content.
+  page before it stays open. PDFs are downloaded as well instead of being
+  shown on the screen (policy `AlwaysOpenPdfExternally`), because no tool can
+  read what Chromium's viewer shows.
 - `browser_file_upload` and `browser_drop` also take a downloaded file by its
-  plain name. Otherwise they reach only files in `/data/files` and Playwright's
-  output folder, not the profile.
+  plain name, and one brought in by the path `browser_file_add` returned.
+  Otherwise they reach only files in `/data/files` and Playwright's output
+  folder, not the profile, whatever workspace the AI app names
+  (`--ignore-roots`).
 - Downloads survive restarts and updates. The oldest are deleted when there
   are more than 100 or they take more than 500 MB; the newest always stays.
-  Files brought in for uploads and unfinished downloads go at every start.
+  Files brought in for uploads and unfinished downloads go at every start,
+  the oldest brought in also when they take more than 100 MB.
 - Chromium asks on the screen before it keeps some files, such as programs and
   files from unencrypted (`http`) websites. Until the owner confirms, the download counts as unfinished.
 
 The owner reaches the files through an AI app; the dashboard has no page for
-them.
+them yet ([byte5ai/palaia#1446](https://github.com/byte5ai/palaia/issues/1446)).
 
 ### Sign-ins
 
@@ -282,7 +292,9 @@ A page counts when
 - it shows a field for a user name or password (by the field's type and
   `autocomplete`, not one for a new password), and either its address is that
   of a sign-in page (`/login`, `sso.…` and the like) or the AI app had asked
-  for another page and was sent there.
+  for another page and was sent there. After a request for a site's front
+  page, the page it leads to must consist of little else than the form,
+  because many front pages lead on to a start page with a login box.
 
 A login box in the header of an open page does not count. Not recognised are
 sign-in pages without such a field and address, for example one that only
@@ -338,7 +350,7 @@ is `listed` or a route is set (see the two "Settings" sections). Playwright MCP 
 ```
 --port 8931 --host 0.0.0.0 --allowed-hosts '*'
 --cdp-endpoint http://127.0.0.1:9222 --output-dir /tmp/playwright-output
---shared-browser-context
+--shared-browser-context --ignore-roots
 ```
 
 Playwright MCP does not start a browser of its own: launched with
@@ -391,7 +403,7 @@ To move to a newer Playwright MCP, change the version in `package.json`, run
 `npm install --package-lock-only` in this directory, check the CLI flags above
 against that release's README, check that `mcp-server.cjs` still mirrors
 that release's `cli.js`, and rebuild. The smoke test fails if the withheld
-tool comes back.
+tools come back.
 
 ## Smoke test
 
@@ -415,10 +427,11 @@ the same network (using the image's own node as the client):
 4. opens a small website (`smoke/files-fixture.mjs`): a clicked download and
    a PDF's address must be named in the answers, the PDF's text and the file
    itself readable, a file brought in and a downloaded one arrive in an upload
-   form, and no file outside the two folders be reachable; a redirect to a
-   sign-in page and an HTTP 401 must be named in the answer and the health
-   check, a login box on an open page not, and the note must go after the
-   sign-in;
+   form, and no file outside the two folders be reachable, even if the AI app
+   names the profile as its workspace; a redirect to a sign-in page and an HTTP 401 must be
+   named in the answer and the health check, a login box on an open page not,
+   and the note must go after the sign-in; the list of requests must not show
+   an address's parameters;
 5. sets a cookie and a local storage value, restarts the container while the
    browser is open, and reads both back; the downloads must still be there;
    then sets another cookie, saves the cookies as a stop does, kills the
